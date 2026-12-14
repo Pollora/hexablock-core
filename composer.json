@@ -1,0 +1,70 @@
+{
+    "name": "pollora/hexablock-core",
+    "description": "The override engine behind HexaBlock: registers server-rendered Gutenberg blocks and lets a project replace only the view, styles, scripts, defaults or editor controls it needs, in the editor and on the site. Runs with or without Laravel.",
+    "type": "library",
+    "keywords": [
+        "blocks",
+        "gutenberg",
+        "hexablock",
+        "pollora",
+        "wordpress"
+    ],
+    "homepage": "https://pollora.dev/",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Amphibee",
+            "email": "contact@amphibee.fr"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/Pollora/hexablock-core/issues",
+        "source": "https://github.com/Pollora/hexablock-core"
+    },
+    "require": {
+        "php": "^8.3"
+    },
+    "require-dev": {
+        "brain/monkey": "^2.7",
+        "laravel/pint": "^1.22.1",
+        "mockery/mockery": "^1.6.12",
+        "pestphp/pest": "^3.8.2",
+        "phpstan/phpstan": "^2.1.16",
+        "pollora/harness": "^0.1.55",
+        "szepeviktor/phpstan-wordpress": "^2.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Pollora\\HexaBlock\\Core\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Pollora\\HexaBlock\\Core\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": [
+            "@test:unit",
+            "@phpstan",
+            "@lint:check"
+        ],
+        "test:unit": "pest",
+        "test:coverage": "pest --coverage",
+        "test:integration": "pest --test-directory=tests/Integration -c phpunit.integration.xml",
+        "phpstan": "phpstan analyse",
+        "phpstan:ci": "phpstan analyse --no-progress",
+        "lint": "pint",
+        "lint:check": "pint --test",
+        "qa": "@php vendor/bin/pollora-qa check",
+        "qa:fast": "@php vendor/bin/pollora-qa check --fast"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}
