@@ -1,0 +1,24 @@
+name: Harness
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # A label (api-change, breaking) changes what the public surface gate allows.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  harness:
+    uses: Pollora/harness/.github/workflows/php-package.yml@v0.1.55
+    with:
+      php-versions: '["8.3", "8.4", "8.5"]'
+      # Runs the integration suite against the latest WordPress and a real MySQL (job "WordPress integration"), through
+      # the test:integration script of composer.json. The older releases HexaBlock supports run in wordpress.yml.
+      wordpress-integration: tests/Integration
+    permissions:
+      contents: read
