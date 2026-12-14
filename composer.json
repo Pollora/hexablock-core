@@ -25,6 +25,7 @@
         "php": "^8.3"
     },
     "require-dev": {
+        "antecedent/patchwork": "^2.2",
         "brain/monkey": "^2.7",
         "laravel/pint": "^1.22.1",
         "mockery/mockery": "^1.6.12",
