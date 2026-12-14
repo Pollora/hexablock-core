@@ -42,6 +42,25 @@ Nothing to boot and no container: the package is plain PHP classes behind Compos
   Two plugins that each ship their own copy can collide; when several plugins of a site use the package, prefer a root install (Bedrock) or a scoped build (for example with PHP-Scoper).
 - **Pollora**: the framework wires it for you (see [#11](https://github.com/Pollora/hexablock-core/issues/11)).
 
+## Rendering views
+
+A block view is rendered through the `ViewRenderer` port, and receives the same variables whatever the engine: `$attributes`, `$content`, `$block`, `$isPreview`, plus one variable per key of the block-specific context.
+
+```php
+use Pollora\HexaBlock\Core\Domain\View\ViewContext;
+use Pollora\HexaBlock\Core\Infrastructure\View\ViewRendererRegistryFactory;
+
+$renderer = ViewRendererRegistryFactory::create(); // plain PHP for .php views, nothing to install
+
+$html = $renderer->render($path, new ViewContext($attributes, $content, $block, context: ['posts' => $posts]));
+```
+
+Plain PHP is the default: the view is included in an isolated scope with output buffering, and a view that throws prints nothing. The engine is chosen by the file extension, the longest one first, so another engine is an adapter registered from outside the package:
+
+```php
+$renderer->register('blade.php', new MyBladeRenderer($viewFactory)); // implements ViewRenderer
+```
+
 ## Architecture
 
 Hexagonal, like the other Pollora core packages:
