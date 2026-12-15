@@ -104,6 +104,63 @@ The theme folder is configurable (`OverrideResolverFactory::create(themeDirector
 echo $resolver->report($card)->toText(); // or ->toArray()
 ```
 
+## Loading the overridden styles and scripts
+
+An overridden `style.css`, `editor.css` or `view.js` must reach the editor as well as the site. The editor of WordPress 7.0+ renders the blocks in an **iframe** when every block has `apiVersion: 3`, and that iframe loads only what the `block.json` of the registered blocks declares (and theme.json). So the winning file of the chain is registered under the handle WordPress gives the field of `block.json`, when WordPress reads that `block.json`, before it registers the block:
+
+```php
+use Pollora\HexaBlock\Core\Infrastructure\Assets\BlockAssetHooksFactory;
+
+BlockAssetHooksFactory::create($resolver)->register(); // before init; the default resolver when none is given
+```
+
+| File of the chain | Field of `block.json` | Loaded |
+| --- | --- | --- |
+| `style.css` | `style` | on the site and in the editor |
+| `editor.css` | `editorStyle` | in the editor |
+| `view.js` | `viewScriptModule` | on the site, as a script module |
+
+- **The override replaces the block's file**, it is not loaded in addition. Every `file:` entry of the field gives way to the override; the handles the field names (`"wp-components"`) stay. Without an override, nothing changes.
+- Every block registered from a `block.json` is concerned, except those of WordPress (`core/*`), whose styles may come from one shared stylesheet.
+- A plain file is served from the theme, the plugin or the directory that holds it, as WordPress builds their URLs (a moved content directory, such as Bedrock's `web/app`, included), with its modification time as version, its `-rtl.css` sibling on a right-to-left site, and the `view.asset.php` of a `view.js` when a build wrote one. A file outside the themes, the plugins and the content directory has no URL: the block keeps its own file, with a warning in debug mode.
+- `pollora/hexablock/asset_url` receives the URL found (or null), the path and the block name, and returns a URL, or null to keep the block's file:
+
+  ```php
+  add_filter('pollora/hexablock/asset_url', fn (?string $url, string $path) => str_replace(home_url(), 'https://cdn.example.com', (string) $url), 10, 2);
+  ```
+
+A callback of a layer filter (`pollora/hexablock/style`...) or of `pollora/hexablock/asset_url` that returns anything else than a string or null does not stop the site: the block keeps its own file, with a warning in debug mode (`WP_DEBUG`) that names the filter.
+
+### Vite
+
+A file a Vite build serves is resolved through the containers of [`pollora/assets`](https://github.com/Pollora/assets), declared as that package documents them, nothing more:
+
+```php
+use Pollora\Asset\Asset;
+
+Asset::addContainer('theme', [
+    'hot_file' => get_stylesheet_directory().'/hot',
+    'build_directory' => 'build',
+    'manifest_path' => 'manifest.json',
+    'public_path' => get_stylesheet_directory(),
+    'public_url' => get_stylesheet_directory_uri(),
+]);
+```
+
+An override under the `public_path` of a container is looked up by its path from there (`hexablock/card/style.css`), the key of the manifest and the path on the dev server, so list it among the entries of the build. While the dev server runs (the `hot` file exists), the file comes from it; otherwise from the build, when the manifest lists it; otherwise it is served as a plain file. The container's `base_path` does not apply: an override lives where the chain finds it. A `view.js` built with `@roots/vite-plugin` (which `@pollora/vite-config` adds) turns its `@wordpress/*` imports into globals and lists their scripts in `editor.deps.json`: those scripts are enqueued where the block renders, with the module. The list is the build's, not the file's, so keep the editor code of a theme in another build than its view scripts if the site must not load the editor's scripts.
+
+### Adding a stylesheet instead of replacing it
+
+To keep the block's styles and add some, use WordPress's own `wp_enqueue_block_style()`, on every request (in `functions.php` or on `init`): its stylesheet reaches the iframed editor (through `enqueue_block_assets`) and the site (where the block renders).
+
+```php
+wp_enqueue_block_style('hexablock/card', [
+    'handle' => 'my-theme-card',
+    'src' => get_theme_file_uri('assets/card.css'),
+    'path' => get_theme_file_path('assets/card.css'),
+]);
+```
+
 ## Architecture
 
 Hexagonal, like the other Pollora core packages:

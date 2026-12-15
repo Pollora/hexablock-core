@@ -1,0 +1,8 @@
+{
+    "apiVersion": 3,
+    "name": "hexablock/asset-card",
+    "title": "Asset card",
+    "style": "file:./style.css",
+    "editorStyle": ["wp-components", "file:./editor.css"],
+    "viewScriptModule": "file:./view.js"
+}

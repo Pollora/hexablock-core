@@ -1,0 +1,11 @@
+{
+    "hexablock/asset-card/style.css": {
+        "file": "assets/style-4f2a9c.css",
+        "src": "hexablock/asset-card/style.css",
+        "isEntry": true
+    },
+    "editor.deps.json": {
+        "file": "assets/editor.deps-7b1e0d.json",
+        "src": "editor.deps.json"
+    }
+}

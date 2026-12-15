@@ -22,7 +22,8 @@
         "source": "https://github.com/Pollora/hexablock-core"
     },
     "require": {
-        "php": "^8.3"
+        "php": "^8.3",
+        "pollora/assets": "^0.2"
     },
     "require-dev": {
         "antecedent/patchwork": "^2.2",
