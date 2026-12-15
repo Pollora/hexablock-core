@@ -47,7 +47,7 @@ Each rule is checked where the engine can see the mistake. A warning or an error
 
 | Rule | Check | Where |
 | --- | --- | --- |
-| R1 to R3 | The catalog's CI rejects a block whose `save` returns anything other than `null` or a lone `<InnerBlocks.Content />`, and its content fixtures catch a block that changed mode | [hexablock](https://github.com/Pollora/hexablock): content fixtures ([hexablock#30](https://github.com/Pollora/hexablock/issues/30)); the `save` check has no issue yet |
+| R1 to R3 | The catalog's CI rejects a block whose `save` returns anything other than `null` or a lone `<InnerBlocks.Content />`, and its content fixtures catch a block that changed mode | [hexablock](https://github.com/Pollora/hexablock): content fixtures ([hexablock#30](https://github.com/Pollora/hexablock/issues/30)); the `save` check: [hexablock#35](https://github.com/Pollora/hexablock/issues/35) |
 | R4, R6 | Merging metadata accepts any default on a catalog block; on a static block it hands the change to the guard of R6 | [#5](https://github.com/Pollora/hexablock-core/issues/5), [#25](https://github.com/Pollora/hexablock-core/issues/25) |
 | R5, R7 | `overrideSave()` generates the deprecation; PHP enrichment without an editor equivalent warns in debug mode | [#24](https://github.com/Pollora/hexablock-core/issues/24) |
 | R7 | The registration ignores a view override for a static block (any block outside the catalog, by default), and warns in debug mode | registration of the blocks ([#5](https://github.com/Pollora/hexablock-core/issues/5), [#8](https://github.com/Pollora/hexablock-core/issues/8)) |
