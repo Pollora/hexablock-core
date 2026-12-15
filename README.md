@@ -30,7 +30,7 @@ composer require pollora/hexablock-core
 
 ## Using it outside Pollora
 
-Nothing to boot and no container: the package is plain PHP classes behind Composer's autoloader, and it talks to WordPress through its hooks only.
+Nothing to boot and no container: the package is plain PHP classes behind Composer's autoloader, and it talks to WordPress through its hooks only. `Blocks::extend()` hooks itself on first use; `Blocks::boot()` is only for a framework that brings its own override directories (see [Merging block metadata](#merging-block-metadata)).
 
 - **Bedrock, or any site whose root `composer.json` loads `vendor/autoload.php`**: `composer require` it at the root, and it is ready in every theme and plugin.
 - **A plugin or a classic theme with its own `composer.json`**: require it there and load the autoloader from the main plugin file or from `functions.php`:
@@ -78,7 +78,7 @@ Each file of a block is looked up along a chain, and the first directory that ho
 | `style` | `style.css` | `pollora/hexablock/style` |
 | `editor_style` | `editor.css` | `pollora/hexablock/editor_style` |
 | `script` | `view.js` | `pollora/hexablock/script` |
-| `metadata` | `block.json` (partial) | `pollora/hexablock/metadata` |
+| `metadata` | `block.json` (partial, merged: see [Merging block metadata](#merging-block-metadata)) | `pollora/hexablock/metadata` |
 
 ```php
 use Pollora\HexaBlock\Core\Domain\Override\OverridableBlock;
@@ -103,6 +103,50 @@ The theme folder is configurable (`OverrideResolverFactory::create(themeDirector
 ```php
 echo $resolver->report($card)->toText(); // or ->toArray()
 ```
+
+## Merging block metadata
+
+A project changes the attributes, defaults, `supports`, variations and styles of a block without copying its `block.json`: with a partial `block.json` in the override chain (`{theme}/hexablock/card/block.json`, or `{directory}/card/block.json`), or by code:
+
+```php
+use Pollora\HexaBlock\Core\Blocks;
+
+Blocks::extend('hexablock/card')
+    ->defaults(['color' => 'red'])                                  // attribute defaults, by name
+    ->supports(['align' => ['wide']])
+    ->attributes(['badge' => ['type' => 'string', 'default' => '']])  // a new attribute, or a change to one
+    ->variations([['name' => 'wide', 'title' => 'Wide']])
+    ->styles([['name' => 'plain', 'label' => 'Plain']])
+    ->removeVariation('compact')
+    ->removeStyle('outline');
+```
+
+Call `Blocks::extend()` before the block is registered (before `init`). The merge runs once, in PHP, when WordPress reads the `block.json` of a block (the `block_type_metadata` filter), so everything built from that metadata sees the same definition: the registered block type, the attribute validation of `/wp/v2/block-renderer`, the REST API and the block definitions the editor receives from the server. An editor script that registers the block with `registerBlockType( metadata, { edit } )` keeps the server definition; one that passes `attributes`, `supports`, `styles` or `variations` in its second argument overrides it in the editor, so a HexaBlock block keeps them in `block.json` only.
+
+`Blocks::extend()` hooks the merge on first use, with the default resolver. To merge the partial files of a resolver with directories of its own, hand it over: `Blocks::boot(MetadataOverridesFactory::create($resolver))`. The `Blocks::extend()` calls made before are kept.
+
+### The rules
+
+The examples start from this block:
+
+```json
+{
+    "name": "hexablock/card",
+    "keywords": ["carte", "card"],
+    "attributes": { "color": { "type": "string", "default": "bleu" } },
+    "supports": { "align": ["wide", "full"] },
+    "variations": [{ "name": "horizontal", "title": "Horizontal" }, { "name": "compact", "title": "Compact" }]
+}
+```
+
+1. **Objects merge key by key, deeply.** `{"attributes": {"color": {"default": "rouge"}}}` gives `"color": {"type": "string", "default": "rouge"}`: only the default changes. In PHP: `->defaults(['color' => 'rouge'])`.
+2. **A list is replaced as a whole.** `{"keywords": ["fiche"]}` gives `["fiche"]`, not `["carte", "card", "fiche"]`; `{"supports": {"align": ["wide"]}}` gives `["wide"]`, which takes `full` out. What a list holds reads in the override.
+3. **`variations` and `styles` merge by `name`.** `{"variations": [{"name": "compact", "isDefault": true}, {"name": "wide", "title": "Wide"}]}` gives `horizontal` unchanged, `compact` with `isDefault: true` added (rule 1), and `wide` at the end. The other items need not be repeated.
+4. **`null` removes a key.** `{"attributes": {"color": null}}` removes the attribute; `{"attributes": {"color": {"default": null}}}` removes its default. A variation or a style is removed by name: `{"variations": [{"name": "compact", "remove": true}]}` gives `[{"name": "horizontal", ...}]`; in PHP, `->removeVariation('compact')` and `->removeStyle('x')`.
+5. **Every override is merged, the least specific first.** The `block.json` of the block, then the registered directories (lowest priority first), the parent theme, the active theme, and the calls of `Blocks::extend()` last, in order. A parent theme that sets `"color": {"default": "rouge"}` and a child theme that sets `"keywords": ["fiche"]` both apply; when both set the same key, the child theme wins.
+6. **`name` and `apiVersion` never change.** An override that holds them is ignored for those keys, with a warning in debug mode (`WP_DEBUG`): another name or API version would break the content already saved. A partial file that is not a JSON object is skipped with a warning too.
+
+Each method of `Blocks::extend()` is a patch with the same rules: `defaults(['color' => 'rouge'])` is `{"attributes": {"color": {"default": "rouge"}}}`, `supports([...])` is `{"supports": {...}}`, and so on. A default given for an attribute the block does not have adds that attribute, with no type. The merge reads every partial `block.json` of the chain: the `pollora/hexablock/metadata` filter changes what `$resolver->resolve($block, OverrideLayer::Metadata)` returns, not the merge.
 
 ## Architecture
 
