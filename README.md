@@ -61,6 +61,49 @@ Plain PHP is the default: the view is included in an isolated scope with output 
 $renderer->register('blade.php', new MyBladeRenderer($viewFactory)); // implements ViewRenderer
 ```
 
+## Overriding the files of a block
+
+Each file of a block is looked up along a chain, and the first directory that holds it wins:
+
+1. the active theme: `{stylesheet_dir}/hexablock/{block}/`;
+2. the parent theme: `{template_dir}/hexablock/{block}/`;
+3. the directories registered by plugins and projects, `{directory}/{block}/`, highest priority first;
+4. the directory of the block itself.
+
+`{block}` is the name of the block without the `hexablock/` namespace (`card` for `hexablock/card`), and keeps any other namespace (`acme/card`). Every layer is resolved on its own, so a theme can replace the view and keep the styles, or the reverse:
+
+| Layer | File | Filter |
+| --- | --- | --- |
+| `view` | `render.php`, or `render.<ext>` of any registered engine (`render.blade.php` before `render.php`) | `pollora/hexablock/view` |
+| `style` | `style.css` | `pollora/hexablock/style` |
+| `editor_style` | `editor.css` | `pollora/hexablock/editor_style` |
+| `script` | `view.js` | `pollora/hexablock/script` |
+| `metadata` | `block.json` (partial) | `pollora/hexablock/metadata` |
+
+```php
+use Pollora\HexaBlock\Core\Domain\Override\OverridableBlock;
+use Pollora\HexaBlock\Core\Domain\Override\OverrideLayer;
+use Pollora\HexaBlock\Core\Infrastructure\Override\OverrideResolverFactory;
+
+$resolver = OverrideResolverFactory::create($renderer); // the registry above: its engines give the view files
+$resolver->addDirectory(__DIR__.'/overrides', priority: 20); // a plugin's overrides
+
+$card = new OverridableBlock('hexablock/card', __DIR__.'/blocks/card');
+$view = $resolver->resolve($card, OverrideLayer::View); // ResolvedFile: path, source (child-theme, parent-theme, directory, block, filter), or null
+```
+
+A filter receives the winning path (or null), the block name and every file of the chain, and returns a path, or null to use no file:
+
+```php
+add_filter('pollora/hexablock/style', fn (?string $path, string $block) => $block === 'hexablock/card' ? null : $path, 10, 2);
+```
+
+The theme folder is configurable (`OverrideResolverFactory::create(themeDirectory: 'blocks')`). What the chain finds is cached in the `hexablock` group of the object cache: for the request without a persistent object cache; with one (Redis, Memcached), across requests for an hour, or until `$resolver->flush()`. A flush works on every object cache, even one that cannot flush a single group: each key carries the group's `last_changed` value, which the flush renews. After a deployment that adds or removes override files, flush to see them at once (`ObjectCacheOverrideCache` takes another lifetime, `0` for none). The filters run on every call. To see which file won each layer, and which ones it hides:
+
+```php
+echo $resolver->report($card)->toText(); // or ->toArray()
+```
+
 ## Architecture
 
 Hexagonal, like the other Pollora core packages:
