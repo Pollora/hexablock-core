@@ -104,6 +104,43 @@ The theme folder is configurable (`OverrideResolverFactory::create(themeDirector
 echo $resolver->report($card)->toText(); // or ->toArray()
 ```
 
+## Server-rendered blocks in the editor
+
+A block whose view renders on the server is edited with that same view: the editor asks the core `block-renderer` REST route for its HTML and makes the inner blocks editable where the view wrote `<InnerBlocks />`. No build step, and any engine works.
+
+```php
+use Pollora\HexaBlock\Core\Infrastructure\Editor\BlockEditor;
+
+$editor = (new BlockEditor)->listen(); // or new BlockEditor($renderer, $errors) for another engine or logger
+
+register_block_type(__DIR__.'/blocks/card', [
+    'render_callback' => $editor->renderCallback(__DIR__.'/blocks/card/render.php'),
+]);
+```
+
+```php
+<!-- blocks/card/render.php -->
+<section <?= get_block_wrapper_attributes(['class' => 'card']) ?>>
+    <h2><?= esc_html($attributes['title']) ?></h2>
+    <InnerBlocks class="card__body" allowedBlocks="<?= esc_attr(wp_json_encode(['core/paragraph'])) ?>" />
+</section>
+```
+
+The block's editor script depends on the `hexablock-block-editor` handle and lets the runtime do the rest:
+
+```js
+registerBlockType(metadata.name, {
+    edit: window.hexablock.blocks.edit(metadata),
+    save: window.hexablock.blocks.save,
+});
+```
+
+**A view has a single root element, which carries `get_block_wrapper_attributes()`.** On the page, that root is the block's element. In the editor, the runtime merges the props of `useBlockProps()` onto the same root instead of wrapping the view: classes once each, styles merged, the editor's `data-`/`aria-` attributes and its `ref` (which makes the block selectable). The editor then shows the markup of the page, with the block's classes and styles (`wp-block-acme-card`, padding, colors) applied once. Blank text, comments and scripts around the root do not count. A view with several roots still works, wrapped in an extra element in the editor; with `WP_DEBUG`, the block says so.
+
+The first `<InnerBlocks />` gives way to the inner blocks inside `<div class="card__body">` (`hexablock-inner-blocks` when the tag names no class); in the editor, the same `div` holds the editable blocks, and the view gets `$isPreview = true`. Further `<InnerBlocks />` tags are dropped: Gutenberg keeps one list of inner blocks per block. The tag's other attributes (`allowedBlocks`, `template`, `templateLock`...) go to `useInnerBlocksProps`, JSON for arrays. The tag may be the root's direct child, or the root itself.
+
+**A view that throws never takes the page down.** The error goes to the error reporter (the PHP error log by default; pass your own `ErrorReporter` to `BlockEditor`), and the block renders as nothing on the page. With `WP_DEBUG`, a warning stands in its place (`<div class="hexablock-render-error" role="alert">`). In the editor, the block shows an error message; only `WP_DEBUG` adds what the error was.
+
 ## Architecture
 
 Hexagonal, like the other Pollora core packages:
