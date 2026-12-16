@@ -1,0 +1,12 @@
+{
+    "$schema": "https://schemas.wp.org/trunk/theme.json",
+    "version": 3,
+    "styles": {
+        "blocks": {
+            "hexablock/swatch": {
+                "color": { "background": "#16a34a" },
+                "spacing": { "padding": "2rem" }
+            }
+        }
+    }
+}

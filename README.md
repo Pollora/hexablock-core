@@ -104,6 +104,78 @@ The theme folder is configurable (`OverrideResolverFactory::create(themeDirector
 echo $resolver->report($card)->toText(); // or ->toArray()
 ```
 
+## Styling a block from theme.json
+
+theme.json is the lightest way to adapt a block: a theme changes its colors, spacing or typography without writing CSS, and keeps receiving the updates of the block.
+
+### The defaults of a block
+
+A block ships its default settings and styles in a `theme.json` next to its `block.json`. The file holds only the `settings` and `styles` of **this** block, without its name, and a `version`, which WordPress requires:
+
+```json
+{
+    "$schema": "https://schemas.wp.org/trunk/theme.json",
+    "version": 3,
+    "settings": {
+        "color": { "palette": [{ "slug": "card-accent", "color": "#1d4ed8", "name": "Card accent" }] }
+    },
+    "styles": {
+        "color": { "background": "var(--wp--preset--color--base, #fff)" },
+        "spacing": { "padding": "1rem" }
+    }
+}
+```
+
+The engine files them under the name of the block (`settings.blocks["hexablock/card"]`, `styles.blocks["hexablock/card"]`) and puts them in the lowest layer of WordPress's theme.json data, the `default` one (filter `wp_theme_json_data_default`). Turn it on once, before the blocks register (before `init`):
+
+```php
+use Pollora\HexaBlock\Core\Infrastructure\WordPress\ThemeJsonDefaultsHooks;
+
+(new ThemeJsonDefaultsHooks)->register();
+```
+
+- A block without a `theme.json` is left untouched; the blocks of WordPress (`core/*`) are never looked at.
+- A file that cannot be read, is not valid JSON, has no `version` or whose `settings` or `styles` are not objects is left out: the site keeps working, and a warning says why when `WP_DEBUG` is on. Other top-level keys (`customTemplates`, `patterns`...) are ignored, with a warning too.
+- The block is found from the `file` WordPress gives in `block_type_metadata`: a block registered from a metadata collection (`wp_register_block_types_from_metadata_collection()`) whose `block.json` is not deployed is not found.
+- WordPress caches its theme.json data for the request, and builds it again when a block registers after it was built, so a block registered late still gets its defaults. Each file is read once per request.
+
+### How a theme overrides them
+
+WordPress merges the layers in this order, the last one winning: `default` (the blocks' defaults, through the engine) < `blocks` < `theme` (the theme's `theme.json`) < `custom` (the Styles panel of the site editor). The merged values give a single CSS rule per block, so the theme wins without a specificity fight, and what it leaves out keeps the block's default.
+
+- **A block theme or a classic theme with a `theme.json`** sets the same keys under the name of the block:
+
+  ```json
+  {
+      "version": 3,
+      "settings": { "blocks": { "hexablock/card": { "color": { "palette": [] } } } },
+      "styles": {
+          "blocks": {
+              "hexablock/card": { "color": { "background": "#dc2626" }, "spacing": { "padding": "3rem" } }
+          }
+      }
+  }
+  ```
+
+- **A classic theme without `theme.json`** sets its layer from PHP, with the same keys:
+
+  ```php
+  add_filter('wp_theme_json_data_theme', fn (WP_Theme_JSON_Data $data) => $data->update_with([
+      'version' => 3,
+      'styles' => ['blocks' => ['hexablock/card' => ['color' => ['background' => '#dc2626']]]],
+  ]));
+  ```
+
+  On the site, this works on every supported WordPress. In the editor, WordPress 6.8 and 6.9 send the styles of the blocks only to themes that have a `theme.json`: there, a classic theme without one sees the defaults and its overrides on the site only. WordPress 7.0 and later send them to every theme.
+
+The site prints these styles with the other global styles; the editor receives them in its settings, in the iframe included. Settings work the same way: a palette or a set of font sizes the theme gives a block replaces the block's own, and the editor controls that read them with `useSettings()` show the theme's.
+
+The stylesheet of a block should read its values from presets with a fallback, `var(--wp--preset--color--base, #fff)`, so that it follows a theme with a theme.json and still looks right in a classic theme without one.
+
+### Style variations
+
+A style variation is another way to override a block: a named look (`is-style-outline`) the editor offers as a choice. It is declared by the block (`styles` in `block.json`) or by a theme or plugin (`register_block_style()`), and styled under the variations of the block, in the block's own `theme.json` (`styles.variations.outline`) as in a theme's (`styles.blocks["hexablock/card"].variations.outline`). A theme can also ship variations for several blocks at once (`styles/*.json` files with `blockTypes`, WordPress 6.6+). WordPress prints the CSS of a variation when a block that uses it renders.
+
 ## Architecture
 
 Hexagonal, like the other Pollora core packages:

@@ -1,0 +1,13 @@
+{
+    "$schema": "https://schemas.wp.org/trunk/block.json",
+    "apiVersion": 3,
+    "name": "hexablock/swatch",
+    "title": "Swatch (HexaBlock test)",
+    "category": "design",
+    "supports": {
+        "color": { "background": true, "text": true },
+        "spacing": { "padding": true }
+    },
+    "editorScript": "file:./index.js",
+    "render": "file:./render.php"
+}
