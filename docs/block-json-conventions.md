@@ -9,24 +9,23 @@ How a block declares the way it renders, so that hexablock-core can override it 
 
 ## Dynamic and hybrid blocks (the catalog)
 
-Every block of the catalog is dynamic or hybrid (R1), so it has a `render` key in its `block.json`.
+Every block of the catalog is dynamic or hybrid (R1): it ships a view file next to its `block.json`, and its `block.json` has **no** `render` key (R2).
 
 ```json
 {
     "$schema": "https://schemas.wp.org/trunk/block.json",
     "apiVersion": 3,
     "name": "hexablock/card",
-    "render": "file:./render.php",
     "attributes": {
         "title": { "type": "string", "default": "" }
     }
 }
 ```
 
-- `render` points to the default view, `file:./render.php`. A project overrides it by placing a `render.php` (or a view of another engine, such as `render.blade.php`) in its override directory, never by editing `block.json`.
+- The default view is `render.php` (or `render.<ext>` of another engine, such as `render.blade.php`) in the block's folder. The engine finds it through the override chain and provides the render callback. A project overrides it by placing its own view in its override directory, never by editing `block.json`. Do not add `"render": "file:./render.php"`: the engine's callback wins when it registers the block, but any other registration would have WordPress include the file itself, bypassing theme overrides and the engine's error handling (R2).
 - No attribute has a `source` (`html`, `attribute`, `text`, `query`): PHP reads attributes from the block comment only, so a sourced attribute is empty in the view.
 - The view adds the wrapper attributes WordPress computes from `supports` (classes, styles, anchor) with `get_block_wrapper_attributes()`, on a single root element.
-- In JavaScript, `save` is `() => null` for a dynamic block (R2), or returns `<InnerBlocks.Content />` alone for a hybrid one (R3). A hybrid view prints `$content` once, unchanged.
+- In JavaScript, `save` is `() => null` for a dynamic block (R2), or returns `<InnerBlocks.Content />` alone for a hybrid one (R3). A hybrid view writes `<InnerBlocks />` once where the inner blocks go, and does not print `$content` itself (R3).
 
 PHP cannot see the JavaScript `save`, so it cannot tell a dynamic block from a hybrid one, and does not need to: both keep only data in `post_content`, and every layer of both can be overridden (R4). For the same reason, a `render` key alone does not prove that a block is dynamic: see the next section.
 
