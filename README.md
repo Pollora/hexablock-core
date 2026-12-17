@@ -42,6 +42,45 @@ Nothing to boot and no container: the package is plain PHP classes behind Compos
   Two plugins that each ship their own copy can collide; when several plugins of a site use the package, prefer a root install (Bedrock) or a scoped build (for example with PHP-Scoper).
 - **Pollora**: the framework wires it for you (see [#11](https://github.com/Pollora/hexablock-core/issues/11)).
 
+## Registering blocks, with several copies on one site
+
+A plugin or a theme hands its blocks to the engine with one call, from its main plugin file or from `functions.php`:
+
+```php
+use Pollora\HexaBlock\Core\HexaBlock;
+
+HexaBlock::register(__DIR__.'/blocks');
+```
+
+Each path is absolute, and is one of:
+
+- a block: a directory that holds a `block.json`;
+- a folder of blocks: a directory whose sub-directories each hold a `block.json`, one level down only;
+- a `block.json` file itself (any file whose name ends in `block.json`, as `register_block_type()` accepts it).
+
+A relative path, a path that does not exist, another file, or a folder with no block is ignored, with a debug message (see below).
+
+Nothing starts when Composer loads the package: the call enlists this copy of hexablock-core. On `after_setup_theme`, after the plugins and the theme have loaded and before `init`, the copies of the site hold an election, and only the most recent one starts: on `init` it registers, with `register_block_type()`, the blocks of every plugin and theme that called `register()`. So a plugin that ships hexablock-core 0.2 and a theme that ships 0.3 both get their blocks, from the 0.3 engine. Among copies of the same version, the first one enlisted (a plugin's) runs.
+
+- **Each block name is registered once.** When two paths hold a block of the same name, the first one wins: in the order the copies enlisted (plugins before the theme), then the order of the paths, then by name within a folder of blocks. The same block reached twice (through a symbolic link, for example) is simply registered once. A block name that another plugin or theme registered first is left to it.
+- **Versions**: the version of a copy is `HexaBlock::VERSION`, `major.minor.patch` with an optional `-alpha`, `-beta` or `-rc` suffix (`1.0.0-beta.2`), compared with `version_compare()`. An entry with another form (`1.0`, `v1.0.0`, `1.0.0-1`) is ignored.
+- **A copy that fails to start** (its boot throws) does not take the site down: the next copy in the order of the election starts instead.
+- **When it runs**: the election runs on `after_setup_theme`, at the priority `PHP_INT_MAX - 1000`, so that a theme can still enlist from an `after_setup_theme` callback. A copy enlisted once that moment has passed, while no election has run (a plugin activated from the Plugins screen, a call from `wp_loaded`), is elected at once, and when `init` has passed too its blocks are registered at once. A copy enlisted after the election is ignored.
+- **Debug messages**: only with `WP_DEBUG`, and never printed in the page or the response (a REST response, an activation): they are shown as a notice at the top of the administration, to users who can `manage_options`, and written to the debug log when `WP_DEBUG_LOG` is on. They list the copies found and the one that runs, when there are several; warn when the copies are of incompatible versions (before 1.0.0 a minor version counts: 0.2.x and 0.3.x; from 1.0.0 on, a major version: 1.x and 2.x), the most recent still running; and say what was ignored: an entry, a block directory, a block, a copy enlisted late, a boot that failed. Without `WP_DEBUG`, nothing is shown or logged.
+
+### The contract between copies
+
+Copies share no class once renamed, so they speak through WordPress only. The first copy loaded runs the election, and it may be older than the copy that wins: what it relies on never changes.
+
+- Each copy adds an entry (an array) to the `pollora/hexablock/candidates` filter, and hooks its elector on `after_setup_theme` at the priority `PHP_INT_MAX - 1000`.
+- The elector that runs first takes the lock `$GLOBALS['pollora_hexablock_election_v1']`, reads the `version` (a string) and the `boot` (a `Closure`; any other callable is refused) of each entry, and nothing else. It calls the `boot` of the most recent copy with the entries of the filter as they are, every copy's, unknown keys included. The winner reads them again with its own code (`path`, `block_directories`), and registers the blocks.
+- **Limit**: the entries are read with `apply_filters()`, as any filter. A third-party callback on this filter that returns something other than an array loses the entries enlisted before it; when the filter returns no array at all, no copy starts (nothing fails, and a debug message says so).
+- Once a copy has started, `pollora/hexablock/elected` fires, with its version and its path. It is information only: firing it does not stop an election.
+
+A later version may add keys to the entry; it never changes the meaning of a key, and `version`, `boot`, the hook names, the priority and the lock stay as they are.
+
+**Limit**: the election separates copies whose classes are renamed (prefixed), as the plugin zip of HexaBlock builds them ([hexablock#8](https://github.com/Pollora/hexablock/issues/8)). Two copies that are not renamed, each loaded by its own Composer autoloader, share their class names: PHP loads the classes of the first autoloader that finds them, so the other copy runs code of another version, and no election can separate them. Install the package once at the root of the site (Bedrock), or ship a prefixed build.
+
 ## Rendering views
 
 A block view is rendered through the `ViewRenderer` port, and receives the same variables whatever the engine: `$attributes`, `$content`, `$block`, `$isPreview`, plus one variable per key of the block-specific context.
