@@ -14,10 +14,13 @@ declare(strict_types=1);
 require_once dirname(__DIR__).'/vendor/autoload.php';
 
 if (! class_exists('WP_REST_Request')) {
-    /** Double of WordPress' REST request: the route is all the editor preview reads. */
+    /** Double of WordPress' REST request: its route and its parameters are all the editor preview reads. */
     final class WP_REST_Request
     {
-        public function __construct(private readonly string $method = '', private readonly string $route = '') {}
+        /**
+         * @param  array<string, mixed>  $params
+         */
+        public function __construct(private readonly string $method = '', private readonly string $route = '', private readonly array $params = []) {}
 
         public function get_method(): string
         {
@@ -27,6 +30,66 @@ if (! class_exists('WP_REST_Request')) {
         public function get_route(): string
         {
             return $this->route;
+        }
+
+        public function get_param(string $key): mixed
+        {
+            return $this->params[$key] ?? null;
+        }
+    }
+}
+
+if (! class_exists('WP_Block_Type_Registry')) {
+    /** Double of WordPress' block type registry: the context keys a block type uses and provides, and its render callback, by block name. */
+    final class WP_Block_Type_Registry
+    {
+        private static ?self $instance = null;
+
+        /** @var array<string, object> */
+        private array $types = [];
+
+        public static function get_instance(): self
+        {
+            return self::$instance ??= new self;
+        }
+
+        /**
+         * @param  list<string>  $usesContext
+         * @param  array<string, string>|null  $providesContext
+         */
+        public function register(string $name, array $usesContext = [], mixed $renderCallback = null, ?array $providesContext = null): void
+        {
+            $this->types[$name] = new readonly class($usesContext, $renderCallback, $providesContext)
+            {
+                /**
+                 * @param  list<string>  $usesContext
+                 * @param  array<string, string>|null  $provides_context
+                 */
+                public function __construct(private array $usesContext, public mixed $render_callback, public ?array $provides_context) {}
+
+                /** @return list<string> */
+                public function get_uses_context(): array
+                {
+                    return $this->usesContext;
+                }
+            };
+        }
+
+        public function get_registered(string $name): ?object
+        {
+            return $this->types[$name] ?? null;
+        }
+
+        /** Forgets every block type: each test registers its own. */
+        public function reset(): void
+        {
+            $this->types = [];
+        }
+
+        /** @return array<string, object> */
+        public function get_all_registered(): array
+        {
+            return $this->types;
         }
     }
 }

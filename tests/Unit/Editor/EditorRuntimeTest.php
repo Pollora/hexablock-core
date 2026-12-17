@@ -6,6 +6,7 @@ use Brain\Monkey\Actions;
 use Brain\Monkey\Functions;
 use Pollora\HexaBlock\Core\Domain\Editor\InnerBlocksTag;
 use Pollora\HexaBlock\Core\Infrastructure\Editor\EditorRuntime;
+use Pollora\HexaBlock\Core\Infrastructure\Editor\RestBlockPreview;
 
 it('registers the runtime as a handle without a URL, printed inline', function (): void {
     $registered = [];
@@ -27,16 +28,19 @@ it('registers the runtime as a handle without a URL, printed inline', function (
 
     // Nothing under vendor/ has a public URL: the script travels inline.
     expect($registered[EditorRuntime::HANDLE]['src'])->toBeFalse()
-        ->and($registered[EditorRuntime::HANDLE]['deps'])->toContain('wp-block-editor', 'wp-api-fetch', 'wp-data')
+        ->and($registered[EditorRuntime::HANDLE]['deps'])->toContain('wp-block-editor', 'wp-api-fetch', 'wp-compose', 'wp-data', 'wp-element')
         ->and($registered[EditorRuntime::HANDLE]['inFooter'])->toBeTrue()
         ->and($inline[EditorRuntime::HANDLE]['after'])->toContain('root.hexablock.blocks = {', 'edit: edit,', 'save: save,')
         ->and($inline[EditorRuntime::HANDLE]['before'])->toBe('window.hexablock = window.hexablock || {}; window.hexablock.debug = false;');
 });
 
-it('names the same default wrapper class as the server', function (): void {
+it('reads the marker attribute, the token and the context parameter the server writes and reads', function (): void {
     $script = (string) file_get_contents(dirname(__DIR__, 3).'/resources/js/block-editor.js');
 
-    expect($script)->toContain("DEFAULT_CLASS = '".InnerBlocksTag::DEFAULT_CLASS."'");
+    expect($script)->toContain("SLOT_ATTRIBUTE = '".InnerBlocksTag::SLOT_ATTRIBUTE."'")
+        ->toContain("CONTEXT_PARAMETER = '".RestBlockPreview::CONTEXT_PARAMETER."'")
+        ->toContain("TOKEN_ATTRIBUTE = '".InnerBlocksTag::TOKEN_ATTRIBUTE."'")
+        ->toContain('TOKEN_COMMENT = /^'.InnerBlocksTag::TOKEN_COMMENT.'([a-f0-9]{32})$/');
 });
 
 it('registers it once', function (): void {

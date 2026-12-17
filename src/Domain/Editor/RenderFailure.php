@@ -14,8 +14,11 @@ use Throwable;
  */
 final readonly class RenderFailure
 {
+    /**
+     * @param  ?string  $path  the view that failed, or null when the block has no view
+     */
     public function __construct(
-        public string $path,
+        public ?string $path,
         public Throwable $error,
         public ?string $blockName = null,
     ) {}

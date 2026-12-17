@@ -10,13 +10,18 @@
  *
  * The edit component asks the server for the view's HTML (the core block-renderer REST route, which renders it as a
  * preview), turns that HTML into elements, and puts the editable inner blocks where the view wrote <InnerBlocks />.
- * The server leaves the tag in a preview and replaces it with the inner blocks on the page, inside the same wrapper div
- * (see Domain/Editor/InnerBlocksTag.php).
+ * The server reads the tag's attributes (Domain/Editor/InnerBlocksTag.php) and, in the preview, writes a marker that
+ * holds them in place of the tag: the attributes of the inner blocks' wrapper and the options of useInnerBlocksProps.
+ * The editor renders that wrapper with those attributes as they are, so the page and the editor get the same one.
  *
  * A view has one root element, which carries get_block_wrapper_attributes() on the page. In the editor, the props of
  * useBlockProps() (its ref, classes, styles, data- and aria- attributes) are merged onto that root, so the editor shows
- * the same markup as the page, with no extra wrapper. A view with several roots cannot be merged: it is wrapped in a
- * div that carries the block props instead, and debug mode (WP_DEBUG) says so on the block.
+ * the same markup as the page, with no extra wrapper. Styles, links, meta and scripts beside the root do not count. A
+ * view with several roots cannot be merged: it is wrapped in a div that carries the block props, which the elements of
+ * the view then no longer repeat, and debug mode (WP_DEBUG) says so on the block.
+ *
+ * Inline styles are applied as the server wrote them (style.cssText), not through React's style objects, which split
+ * data: URLs and drop !important.
  *
  * Plain JavaScript on the wp.* globals: hexablock-core ships it without a build, as the inline script of the
  * "hexablock-block-editor" handle (Infrastructure/Editor/EditorRuntime.php).
@@ -26,16 +31,57 @@
 
     var el = wp.element.createElement;
     var useEffect = wp.element.useEffect;
+    var useLayoutEffect = wp.element.useLayoutEffect;
     var useMemo = wp.element.useMemo;
+    var useRef = wp.element.useRef;
     var useState = wp.element.useState;
+    var useMergeRefs = wp.compose.useMergeRefs;
     var blockEditor = wp.blockEditor;
     var useInnerBlocksProps = blockEditor.useInnerBlocksProps || blockEditor.__experimentalUseInnerBlocksProps;
 
-    /** Class of the inner blocks' wrapper when the tag names none (as on the server). */
-    var DEFAULT_CLASS = 'hexablock-inner-blocks';
+    /** Attribute of the server's marker of the inner blocks (InnerBlocksTag::SLOT_ATTRIBUTE). */
+    var SLOT_ATTRIBUTE = 'data-hexablock-slot';
 
     /** Shown in debug mode on a block whose view has no single root element. */
     var ROOT_WARNING = 'HexaBlock: this block view must have a single root element, which carries get_block_wrapper_attributes(). It is wrapped in an extra element in the editor until it does.';
+
+    /** Shown in debug mode on a block whose view rendered no element. */
+    var EMPTY_WARNING = 'HexaBlock: this block view rendered no element: the block shows nothing on the page.';
+
+    /** Elements beside the view's root that do not count as a second root. */
+    var BESIDE_ROOT = ['base', 'embed', 'link', 'meta', 'noscript', 'object', 'script', 'style', 'template'];
+
+    /**
+     * Elements left out of the editor: a script would run there; base changes every URL of the editor, meta can
+     * refresh it, object and embed load active content. The page keeps them.
+     */
+    var DROPPED_ELEMENTS = ['base', 'embed', 'meta', 'object', 'script'];
+
+    /** Attributes whose value is a URL the editor would load or follow. */
+    var URL_ATTRIBUTES = ['action', 'data', 'formaction', 'href', 'poster', 'src', 'xlink:href'];
+
+    var HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+
+    /** SVG animations, which can set another attribute of their parent, such as a link's href. */
+    var ANIMATIONS = ['animate', 'animatemotion', 'animatetransform', 'discard', 'set'];
+
+    /** The attributes of an animation whose values the animated attribute takes. */
+    var ANIMATED_VALUES = ['by', 'from', 'to', 'values'];
+
+    /** The attribute of the marker that carries the token of the preview (InnerBlocksTag::TOKEN_ATTRIBUTE). */
+    var TOKEN_ATTRIBUTE = 'data-hexablock-token';
+
+    /** The comment that opens a signed preview, then its token (InnerBlocksTag::TOKEN_COMMENT). */
+    var TOKEN_COMMENT = /^hexablock-slot:([a-f0-9]{32})$/;
+
+    /** The preview being rendered: its token, and whether its marker was taken. */
+    var slotState = null;
+
+    /** Context keys the block renderer route takes from post_id only, which WordPress checks the permission of. */
+    var POST_CONTEXT = ['postId', 'postType'];
+
+    /** Parameter of the preview request that holds the rest of the block's context (RestBlockPreview::CONTEXT_PARAMETER). */
+    var CONTEXT_PARAMETER = 'hexablock_context';
 
     /** Debug mode: EditorRuntime sets it from WP_DEBUG, before this script. */
     function isDebug() {
@@ -46,24 +92,33 @@
     var REFRESH_DELAY = 200;
 
     /**
-     * The tag, self-closing or not. The browser's HTML parser does not know
-     * self-closing custom tags: <InnerBlocks /> would swallow what follows it,
-     * so the first tag is rewritten to an element with an explicit end.
+     * Attribute names React knows under another name: the HTML ones the parser lowercased, and the SVG ones written
+     * with a dash. Any other name is passed as it is (x-data, hx-get, data-*, aria-*), which React writes as it is.
      */
-    var TAG = /<InnerBlocks\b([^>]*?)\s*(?:\/>|>\s*<\/InnerBlocks\s*>)/gi;
-    var SLOT = 'hexablock-inner-blocks-slot';
-
-    /** Attribute names the HTML parser lowercased, back to their React props. */
     var PROP_NAMES = {
         'class': 'className',
         classname: 'className',
         'for': 'htmlFor',
-        allowedblocks: 'allowedBlocks',
-        defaultblock: 'defaultBlock',
-        directinsert: 'directInsert',
-        prioritizedinserterblocks: 'prioritizedInserterBlocks',
-        templatelock: 'templateLock',
-        templateinsertupdatesselection: 'templateInsertUpdatesSelection',
+        'accept-charset': 'acceptCharset',
+        'http-equiv': 'httpEquiv',
+        'clip-path': 'clipPath',
+        'clip-rule': 'clipRule',
+        'fill-opacity': 'fillOpacity',
+        'fill-rule': 'fillRule',
+        'font-family': 'fontFamily',
+        'font-size': 'fontSize',
+        'font-weight': 'fontWeight',
+        'stop-color': 'stopColor',
+        'stop-opacity': 'stopOpacity',
+        'stroke-dasharray': 'strokeDasharray',
+        'stroke-dashoffset': 'strokeDashoffset',
+        'stroke-linecap': 'strokeLinecap',
+        'stroke-linejoin': 'strokeLinejoin',
+        'stroke-miterlimit': 'strokeMiterlimit',
+        'stroke-opacity': 'strokeOpacity',
+        'stroke-width': 'strokeWidth',
+        'text-anchor': 'textAnchor',
+        'xlink:href': 'xlinkHref',
         accesskey: 'accessKey',
         autocomplete: 'autoComplete',
         autofocus: 'autoFocus',
@@ -84,46 +139,175 @@
         usemap: 'useMap'
     };
 
+    /** Attribute names React reserves: never passed as props (InnerBlocksTag drops them from the wrapper too). */
+    var RESERVED = ['ref', 'key', 'children', 'dangerouslysetinnerhtml', 'is'];
+
     /** HTML attributes whose mere presence means true. */
     var BOOLEAN_PROPS = ['allowFullScreen', 'autoFocus', 'checked', 'controls', 'default', 'defer', 'disabled', 'hidden', 'loop', 'multiple', 'muted', 'noValidate', 'open', 'playsInline', 'readOnly', 'required', 'reversed', 'selected'];
 
     /** Elements that never have children. */
     var VOID_ELEMENTS = ['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr'];
 
-    function camelCase(name) {
-        return name.replace(/-([a-z])/g, function (match, letter) {
-            return letter.toUpperCase();
-        });
+    /** CSS properties whose numbers take no unit, as React reads them. */
+    var UNITLESS = ['animationIterationCount', 'aspectRatio', 'columnCount', 'columns', 'flex', 'flexGrow', 'flexShrink', 'fontWeight', 'gridColumn', 'gridRow', 'lineHeight', 'opacity', 'order', 'orphans', 'scale', 'widows', 'zIndex', 'zoom'];
+
+    /** Attribute names React can write (InnerBlocksTag drops the others from the wrapper too, such as @click). */
+    var VALID_NAME = /^[A-Za-z_:][-A-Za-z0-9_:.]*$/;
+
+    /**
+     * Whether the editor may keep a URL: relative, an anchor, or of the http, https, mailto or tel scheme, or a data:
+     * image. As browsers do, tabs, newlines and controls are ignored when reading the scheme ("java\tscript:").
+     */
+    function isSafeUrl(value) {
+        var url = String(value).replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+        var scheme = /^([a-z][a-z0-9+.-]*):/.exec(url);
+
+        if (scheme === null) {
+            return true;
+        }
+
+        return ['http', 'https', 'mailto', 'tel'].indexOf(scheme[1]) !== -1 || /^data:image\/[a-z0-9.+-]+[;,]/.test(url);
     }
 
     function propName(name) {
-        if (PROP_NAMES[name]) {
-            return PROP_NAMES[name];
-        }
-
-        // data-* and aria-* keep their names; SVG's stroke-width and the like
-        // become the camelCase React expects.
-        return /^(data|aria)-/.test(name) ? name : camelCase(name);
+        return Object.prototype.hasOwnProperty.call(PROP_NAMES, name) ? PROP_NAMES[name] : name;
     }
 
-    function styleObject(css) {
-        var style = {};
+    /**
+     * The props of an element from its attributes, as [name, value] pairs, and its inline style apart, as CSS text.
+     */
+    function toProps(pairs, key, isAnimation) {
+        var props = {};
+        var css = '';
 
-        css.split(';').forEach(function (declaration) {
-            var colon = declaration.indexOf(':');
+        if (key !== undefined) {
+            props.key = key;
+        }
 
-            if (colon < 1) {
+        pairs.forEach(function (pair) {
+            var name = pair[0];
+            var value = pair[1];
+            var lower = name.toLowerCase();
+
+            // Event handlers written as strings cannot run as React props.
+            if (lower.indexOf('on') === 0 || RESERVED.indexOf(lower) !== -1 || !VALID_NAME.test(name)) {
                 return;
             }
 
-            var property = declaration.slice(0, colon).trim();
-            var value = declaration.slice(colon + 1).trim();
+            // A document in an attribute, or a URL that runs code (javascript:...): not in the editor.
+            if (lower === 'srcdoc' || (URL_ATTRIBUTES.indexOf(lower) !== -1 && !isSafeUrl(value))) {
+                return;
+            }
 
-            // Custom properties (--x) keep their names.
-            style[property.indexOf('--') === 0 ? property : camelCase(property)] = value;
+            // What an animation gives the attribute it animates: an unsafe URL there would end in a link.
+            if (isAnimation && ANIMATED_VALUES.indexOf(lower) !== -1 && !String(value).split(';').every(isSafeUrl)) {
+                return;
+            }
+
+            if (lower === 'style') {
+                css = value;
+
+                return;
+            }
+
+            var prop = propName(name);
+
+            props[prop] = value === '' && BOOLEAN_PROPS.indexOf(prop) !== -1 ? true : value;
         });
 
-        return style;
+        return { props: props, css: css };
+    }
+
+    function attributePairs(node) {
+        return Array.prototype.map.call(node.attributes, function (attribute) {
+            return [attribute.name, attribute.value];
+        });
+    }
+
+    /**
+     * The declarations of CSS text, each with its property (lowercased, unless a custom property) and its text. A ';'
+     * inside quotes, parentheses (a data: URL) or a comment does not end a declaration.
+     */
+    function declarations(css) {
+        var result = [];
+        var start = 0;
+        var depth = 0;
+        var quote = null;
+
+        function push(end) {
+            var text = css.slice(start, end).trim();
+            var colon = text.indexOf(':');
+
+            if (colon > 0) {
+                var property = text.slice(0, colon).trim();
+
+                result.push({ property: property.indexOf('--') === 0 ? property : property.toLowerCase(), text: text });
+            }
+        }
+
+        for (var index = 0; index < css.length; index++) {
+            var character = css.charAt(index);
+
+            if (quote !== null) {
+                if (character === '\\') {
+                    index++;
+                } else if (character === quote) {
+                    quote = null;
+                }
+            } else if (character === '"' || character === '\'') {
+                quote = character;
+            } else if (character === '/' && css.charAt(index + 1) === '*') {
+                var end = css.indexOf('*/', index + 2);
+
+                index = end === -1 ? css.length : end + 1;
+            } else if (character === '(') {
+                depth++;
+            } else if (character === ')') {
+                depth = Math.max(0, depth - 1);
+            } else if (character === ';' && depth === 0) {
+                push(index);
+                start = index + 1;
+            }
+        }
+
+        push(css.length);
+
+        return result;
+    }
+
+    /** A style object of React (the editor's block props) as CSS text. */
+    function styleText(style) {
+        return Object.keys(style || {}).filter(function (name) {
+            return style[name] !== undefined && style[name] !== null && style[name] !== '' && style[name] !== false;
+        }).map(function (name) {
+            var value = style[name];
+            var property = name.indexOf('--') === 0 ? name : name.replace(/[A-Z]/g, function (letter) {
+                return '-' + letter.toLowerCase();
+            }).replace(/^ms-/, '-ms-');
+
+            if (typeof value === 'number' && value !== 0 && name.indexOf('--') !== 0 && UNITLESS.indexOf(name) === -1) {
+                value = value + 'px';
+            }
+
+            return property + ':' + value;
+        }).join(';');
+    }
+
+    /** CSS texts one after the other: a later declaration wins, as in a single style attribute. */
+    function joinCss(first, second) {
+        return [first, second].map(function (css) {
+            return (css || '').trim().replace(/;+$/, '');
+        }).filter(function (css) {
+            return css !== '';
+        }).join(';');
+    }
+
+    /** Says what is wrong with a view, in debug mode only. */
+    function warn(message, value) {
+        if (isDebug()) {
+            // eslint-disable-next-line no-console
+            root.console.warn('HexaBlock: ' + message, value);
+        }
     }
 
     /** A value on the <InnerBlocks> tag: JSON for arrays and objects, booleans for "true"/"false". */
@@ -138,35 +322,71 @@
             try {
                 return JSON.parse(trimmed);
             } catch (error) {
-                // eslint-disable-next-line no-console
-                console.warn('HexaBlock: <InnerBlocks> attribute is not valid JSON', value);
+                warn('an <InnerBlocks> attribute is not valid JSON', value);
             }
         }
 
         return value;
     }
 
-    function props(element, isSlot, key) {
-        var result = { key: key };
+    function isNameList(value) {
+        return Array.isArray(value) && value.every(function (item) {
+            return typeof item === 'string';
+        });
+    }
 
-        Array.prototype.forEach.call(element.attributes, function (attribute) {
-            var name = attribute.name;
+    /** A template: a list of [name, attributes?, inner template?]. */
+    function isTemplate(value) {
+        return Array.isArray(value) && value.every(function (item) {
+            return Array.isArray(item) && typeof item[0] === 'string'
+                && (item[1] === undefined || (item[1] !== null && typeof item[1] === 'object' && !Array.isArray(item[1])))
+                && (item[2] === undefined || isTemplate(item[2]));
+        });
+    }
 
-            // Event handlers written as strings cannot run as React props.
-            if (name.indexOf('on') === 0) {
-                return;
-            }
+    function isObject(value) {
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
 
-            var prop = propName(name);
+    /** The forms useInnerBlocksProps accepts for each option a tag may set. */
+    var OPTION_FORMS = {
+        allowedBlocks: function (value) {
+            return value === true || isNameList(value);
+        },
+        defaultBlock: function (value) {
+            return isObject(value) && typeof value.name === 'string';
+        },
+        directInsert: function (value) {
+            return typeof value === 'boolean';
+        },
+        layout: isObject,
+        orientation: function (value) {
+            return value === 'horizontal' || value === 'vertical';
+        },
+        prioritizedInserterBlocks: isNameList,
+        renderAppender: function (value) {
+            return value === false;
+        },
+        template: isTemplate,
+        templateInsertUpdatesSelection: function (value) {
+            return typeof value === 'boolean';
+        },
+        templateLock: function (value) {
+            return value === false || value === 'all' || value === 'insert' || value === 'contentOnly';
+        }
+    };
 
-            if (prop === 'style') {
-                result.style = styleObject(attribute.value);
-            } else if (isSlot) {
-                result[prop] = slotValue(attribute.value);
-            } else if (attribute.value === '' && BOOLEAN_PROPS.indexOf(prop) !== -1) {
-                result[prop] = true;
+    /** The options of the tag in the forms Gutenberg accepts: any other value is left out, with a warning in debug mode. */
+    function innerBlocksOptions(options) {
+        var result = {};
+
+        Object.keys(options).forEach(function (name) {
+            var value = slotValue(String(options[name]));
+
+            if (OPTION_FORMS[name] && OPTION_FORMS[name](value)) {
+                result[name] = value;
             } else {
-                result[prop] = attribute.value;
+                warn('the <InnerBlocks> option "' + name + '" is left out, its value is not one Gutenberg accepts', options[name]);
             }
         });
 
@@ -186,10 +406,23 @@
         return classes.join(' ');
     }
 
+    /** The block props apart: their ref and style, and the rest. */
+    function splitBlockProps(blockProps) {
+        var props = {};
+
+        Object.keys(blockProps).forEach(function (name) {
+            if (name !== 'ref' && name !== 'style') {
+                props[name] = blockProps[name];
+            }
+        });
+
+        return { props: props, ref: blockProps.ref, css: styleText(blockProps.style) };
+    }
+
     /**
-     * The props of the view's root element with the block props on top: classes deduplicated, styles merged (the
-     * server's CSS string is already an object here; the editor's values win, as they follow unsaved changes first),
-     * everything else (ref, id, data-, aria-, tabIndex...) from the block props.
+     * The props of the view's root element with the block props on top (their ref and style apart): classes
+     * deduplicated, everything else (id, data-, aria-, tabIndex...) from the block props. The root's id gives way to the
+     * editor's block-<clientId>, which Gutenberg looks the block up by (drag and drop, multi-selection, layout styles).
      */
     function mergeProps(serverProps, blockProps) {
         var result = {};
@@ -199,41 +432,149 @@
         });
 
         Object.keys(blockProps).forEach(function (name) {
-            if (name === 'className') {
-                result.className = mergeClassNames(serverProps.className, blockProps.className);
-            } else if (name === 'style') {
-                result.style = Object.assign({}, serverProps.style || {}, blockProps.style || {});
-            } else {
-                result[name] = blockProps[name];
-            }
+            result[name] = name === 'className' ? mergeClassNames(serverProps.className, blockProps.className) : blockProps[name];
         });
 
         return result;
     }
 
-    /**
-     * Where the view wrote <InnerBlocks />: the editable inner blocks, in the page's wrapper. When the tag is the view's
-     * root, the wrapper is the block's element too, and carries the block props.
-     */
-    function InnerBlocksSlot(slotProps) {
-        var wrapperProps = { className: slotProps.className || DEFAULT_CLASS, style: slotProps.style };
-        var options = {};
-
-        Object.keys(slotProps).forEach(function (name) {
-            if (name !== 'className' && name !== 'style' && name !== 'blockProps') {
-                options[name] = slotProps[name];
+    /** Sets the CSS text on the node behind `node` (a ref), as written, once React has rendered it. */
+    function useCssText(node, css) {
+        useLayoutEffect(function () {
+            if (node.current) {
+                node.current.style.cssText = css;
             }
-        });
-
-        if (slotProps.blockProps) {
-            wrapperProps = mergeProps(wrapperProps, slotProps.blockProps);
-        }
-
-        return el('div', useInnerBlocksProps(wrapperProps, options));
+        }, [css]);
     }
 
-    /** The element for a node; `blockProps`, given for the view's root only, are merged onto it. */
-    function toElement(node, key, blockProps) {
+    /**
+     * An element of the view whose inline style is CSS text: the view's own, and the block props' on the root.
+     */
+    function ViewElement(elementProps) {
+        var node = useRef(null);
+        var ref = useMergeRefs([node, elementProps.elementRef]);
+
+        useCssText(node, elementProps.css);
+
+        return el.apply(null, [elementProps.tag, Object.assign({}, elementProps.props, { ref: ref })].concat(elementProps.content));
+    }
+
+    /**
+     * Where the view wrote <InnerBlocks />: the editable inner blocks, in the wrapper whose attributes the server read.
+     * When the tag is the view's root, the wrapper is the block's element too, and carries the block props.
+     */
+    function InnerBlocksSlot(slotProps) {
+        var attributes = slotProps.slot.attributes || {};
+        var options = slotProps.slot.options || {};
+        var wrapper = toProps(Object.keys(attributes).map(function (name) {
+            return [name, String(attributes[name])];
+        }));
+        var props = wrapper.props;
+        var css = wrapper.css;
+        var blockRef = null;
+
+        if (slotProps.blockProps) {
+            var block = splitBlockProps(slotProps.blockProps);
+
+            props = mergeProps(props, block.props);
+            css = joinCss(css, block.css);
+            blockRef = block.ref;
+        }
+
+        var serializedOptions = JSON.stringify(options);
+        var innerOptions = useMemo(function () {
+            return innerBlocksOptions(options);
+        }, [serializedOptions]);
+        var node = useRef(null);
+        var ref = useMergeRefs([node, blockRef]);
+
+        useCssText(node, css);
+
+        return el('div', useInnerBlocksProps(Object.assign({}, props, { ref: ref }), innerOptions));
+    }
+
+    /**
+     * Whether an SVG animation targets a link or an event handler of its parent (attributeName="href", "onclick"...):
+     * such an animation is left out.
+     */
+    function isUnsafeAnimation(node) {
+        return Array.prototype.some.call(node.attributes, function (attribute) {
+            var target = attribute.value.replace(/\s+/g, '').toLowerCase();
+
+            return attribute.name.toLowerCase() === 'attributename'
+                && (target === 'href' || target === 'xlink:href' || target.indexOf('on') === 0);
+        });
+    }
+
+    /**
+     * Runs `render` with the token of a preview: the one of the comment that opens it, which the server drew for it.
+     * Only the first marker that carries this token becomes the inner blocks; without the comment, none does.
+     */
+    function withSlotOf(body, render) {
+        var first = body.childNodes[0];
+        var match = first && first.nodeType === 8 ? TOKEN_COMMENT.exec(first.nodeValue) : null;
+        var outer = slotState;
+
+        slotState = { token: match ? match[1] : null, isTaken: false };
+
+        try {
+            return render();
+        } finally {
+            slotState = outer;
+        }
+    }
+
+    /** The slot of a marker of the preview being rendered, or null for any other innerblocks element. */
+    function takeSlot(node) {
+        if (!slotState || slotState.isTaken || !slotState.token || node.getAttribute(TOKEN_ATTRIBUTE) !== slotState.token) {
+            return null;
+        }
+
+        var slot = slotOf(node);
+
+        slotState.isTaken = slot !== null;
+
+        return slot;
+    }
+
+    function slotOf(node) {
+        if (!node.hasAttribute(SLOT_ATTRIBUTE)) {
+            return null;
+        }
+
+        try {
+            var slot = JSON.parse(node.getAttribute(SLOT_ATTRIBUTE));
+
+            return slot && typeof slot === 'object' ? slot : null;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    /** Removes from an element's own classes and style what the fallback wrapper carries already. */
+    function without(converted, carried) {
+        var props = Object.assign({}, converted.props);
+
+        if (props.className) {
+            props.className = props.className.split(/\s+/).filter(function (name) {
+                return name !== '' && carried.classes.indexOf(name) === -1;
+            }).join(' ');
+        }
+
+        var css = declarations(converted.css).filter(function (declaration) {
+            return carried.properties.indexOf(declaration.property) === -1;
+        }).map(function (declaration) {
+            return declaration.text;
+        }).join(';');
+
+        return { props: props, css: css };
+    }
+
+    /**
+     * The element for a node. `blockProps`, given for the view's root only, are merged onto it; `carried`, given for
+     * the elements of a view the fallback wrapper holds, lists the classes and style properties it carries already.
+     */
+    function toElement(node, key, blockProps, carried) {
         if (node.nodeType === 3) {
             return node.nodeValue;
         }
@@ -242,36 +583,65 @@
             return null;
         }
 
-        var tag = node.nodeName.toLowerCase();
+        // An SVG or MathML element keeps the case of its name (linearGradient, foreignObject).
+        var isHtml = !node.namespaceURI || node.namespaceURI === HTML_NAMESPACE;
+        var tag = isHtml ? node.nodeName.toLowerCase() : node.nodeName;
 
-        // A script in a preview would run in the editor: left out.
-        if (tag === 'script') {
+        if (DROPPED_ELEMENTS.indexOf(tag.toLowerCase()) !== -1) {
             return null;
         }
 
-        if (tag === SLOT) {
-            var slotProps = props(node, true, key);
+        if (tag === 'innerblocks') {
+            var slot = takeSlot(node);
 
-            if (blockProps) {
-                slotProps.blockProps = blockProps;
-            }
-
-            return el(InnerBlocksSlot, slotProps);
+            return slot ? el(InnerBlocksSlot, { key: key, slot: slot, blockProps: blockProps }) : null;
         }
 
-        var elementProps = blockProps ? mergeProps(props(node, false, key), blockProps) : props(node, false, key);
+        var isAnimation = !isHtml && ANIMATIONS.indexOf(tag.toLowerCase()) !== -1;
 
-        if (tag === 'style') {
-            elementProps.dangerouslySetInnerHTML = { __html: node.textContent };
-
-            return el(tag, elementProps);
+        if (isAnimation && isUnsafeAnimation(node)) {
+            return null;
         }
 
-        if (VOID_ELEMENTS.indexOf(tag) !== -1) {
-            return el(tag, elementProps);
+        var converted = toProps(attributePairs(node), undefined, isAnimation);
+
+        if (carried) {
+            converted = without(converted, carried);
         }
 
-        return el.apply(null, [tag, elementProps].concat(toElements(node.childNodes)));
+        // Nothing of the view is ever set as HTML: React would parse it again, and an SVG style or template, whose
+        // text the parser decoded, would become live elements.
+
+        // An HTML style's text, as a text child.
+        if (isHtml && tag === 'style') {
+            return el(tag, Object.assign({ key: key }, converted.props), node.textContent);
+        }
+
+        // An HTML template renders empty: its content is not shown on the page either, and only a script, which does
+        // not run in the editor, would use it.
+        if (isHtml && tag === 'template') {
+            return el(tag, Object.assign({ key: key }, converted.props));
+        }
+
+        var content = VOID_ELEMENTS.indexOf(tag) !== -1 ? [] : toElements(node.childNodes);
+
+        if (!blockProps && converted.css === '') {
+            return el.apply(null, [tag, Object.assign({ key: key }, converted.props)].concat(content));
+        }
+
+        var props = converted.props;
+        var css = converted.css;
+        var elementRef = null;
+
+        if (blockProps) {
+            var block = splitBlockProps(blockProps);
+
+            props = mergeProps(props, block.props);
+            css = joinCss(css, block.css);
+            elementRef = block.ref;
+        }
+
+        return el(ViewElement, { key: key, tag: tag, props: props, css: css, elementRef: elementRef, content: content });
     }
 
     function toElements(nodes) {
@@ -280,30 +650,20 @@
         });
     }
 
-    /**
-     * The body of a preview's HTML, the first <InnerBlocks /> marked as the slot of the editable inner blocks. Gutenberg
-     * keeps one list of inner blocks per block: any further tag is dropped, as on the page.
-     */
+    /** The body of a preview's HTML. */
     function toBody(html) {
-        var isFirst = true;
-        var marked = html.replace(TAG, function (match, attributes) {
-            if (!isFirst) {
-                // eslint-disable-next-line no-console
-                console.warn('HexaBlock: a block view holds more than one <InnerBlocks />; only the first is kept.');
+        return new root.DOMParser().parseFromString('<!DOCTYPE html><body>' + html + '</body>', 'text/html').body;
+    }
 
-                return '';
-            }
-
-            isFirst = false;
-
-            return '<' + SLOT + (attributes || '') + '></' + SLOT + '>';
-        });
-        return new window.DOMParser().parseFromString('<!DOCTYPE html><body>' + marked + '</body>', 'text/html').body;
+    function isBesideRoot(node) {
+        return node.nodeType === 8
+            || (node.nodeType === 3 && node.nodeValue.trim() === '')
+            || (node.nodeType === 1 && BESIDE_ROOT.indexOf(node.nodeName.toLowerCase()) !== -1);
     }
 
     /**
-     * The single root element of a view, or null when it has none or several. Blank text and comments around it do
-     * not count, nor scripts, which the editor leaves out.
+     * The single root element of a view, or null when it has none or several. Blank text, comments, and the styles,
+     * links, meta and scripts around it do not count.
      */
     function rootOf(body) {
         var viewRoot = null;
@@ -311,11 +671,7 @@
         for (var index = 0; index < body.childNodes.length; index++) {
             var node = body.childNodes[index];
 
-            if (node.nodeType === 8 || (node.nodeType === 3 && node.nodeValue.trim() === '')) {
-                continue;
-            }
-
-            if (node.nodeType === 1 && node.nodeName.toLowerCase() === 'script') {
+            if (isBesideRoot(node)) {
                 continue;
             }
 
@@ -330,31 +686,123 @@
     }
 
     /**
-     * Elements for a preview's HTML, the first <InnerBlocks /> as the editable inner blocks. Given block props, they
-     * are merged onto the view's root element; parse() then returns null when the view has no single root.
+     * What the block shows for a preview: the view's root with the block props merged onto it, and the styles and links
+     * beside it; or, for a view with several roots, a wrapper with the block props around the view's elements, which
+     * no longer repeat its classes and styles.
+     */
+    function render(body, blockProps) {
+        return withSlotOf(body, function () {
+            return renderBody(body, blockProps);
+        });
+    }
+
+    function renderBody(body, blockProps) {
+        var viewRoot = rootOf(body);
+
+        if (viewRoot) {
+            return Array.prototype.map.call(body.childNodes, function (node, index) {
+                if (node === viewRoot) {
+                    return toElement(node, index, blockProps);
+                }
+
+                return node.nodeType === 1 ? toElement(node, index) : null;
+            });
+        }
+
+        var block = splitBlockProps(blockProps);
+        var carried = {
+            classes: (block.props.className || '').split(/\s+/).filter(Boolean),
+            properties: declarations(block.css).map(function (declaration) {
+                return declaration.property;
+            })
+        };
+        var content = Array.prototype.map.call(body.childNodes, function (node, index) {
+            return toElement(node, index, null, carried);
+        });
+
+        if (isDebug()) {
+            var isEmpty = Array.prototype.every.call(body.childNodes, isBesideRoot);
+
+            content.unshift(el(wp.components.Notice, { key: 'hexablock-root', status: 'warning', isDismissible: false }, isEmpty ? EMPTY_WARNING : ROOT_WARNING));
+        }
+
+        return el(ViewElement, { key: 'hexablock-wrapper', tag: 'div', props: block.props, css: block.css, elementRef: block.ref, content: content });
+    }
+
+    /**
+     * Elements for a preview's HTML, the server's marker as the editable inner blocks. Given block props, what the block
+     * shows (see render()).
      */
     function parse(html, blockProps) {
         var body = toBody(html);
 
-        if (!blockProps) {
+        return blockProps ? render(body, blockProps) : withSlotOf(body, function () {
             return toElements(body.childNodes);
-        }
+        });
+    }
 
-        var viewRoot = rootOf(body);
-
-        return viewRoot ? [toElement(viewRoot, 0, blockProps)] : null;
+    function positiveInteger(value) {
+        return typeof value === 'number' && value > 0 && Math.floor(value) === value ? value : null;
     }
 
     /**
-     * The post being edited, when there is one: the preview renders in its context. The block renderer route takes an
-     * integer post_id, and rejects the whole request otherwise: a template in the site editor ("theme//home") or a
-     * widget area has no such ID, and renders without a post.
+     * The data of the preview request. The view renders with the block's post: the postId of its context (a query
+     * loop's post), else the post being edited. The block renderer route takes an integer post_id, and rejects the
+     * whole request otherwise: a template in the site editor ("theme//home") or a widget area has no such ID, and
+     * renders without a post. The rest of the block's context (queryId, query, a parent block's values) goes along.
      */
+    function previewData(attributes, context, editedPostId) {
+        var data = { attributes: attributes, context: 'edit' };
+        var postId = positiveInteger(context && context.postId) || positiveInteger(editedPostId);
+        var extra = {};
+        var hasExtra = false;
+
+        if (postId) {
+            data.post_id = postId;
+        }
+
+        Object.keys(context || {}).forEach(function (name) {
+            if (POST_CONTEXT.indexOf(name) === -1 && context[name] !== undefined) {
+                extra[name] = context[name];
+                hasExtra = true;
+            }
+        });
+
+        if (hasExtra) {
+            data[CONTEXT_PARAMETER] = extra;
+        }
+
+        return data;
+    }
+
+    /**
+     * The data of the request to make again when the server refuses the block's post (a 403: a query loop shows a post
+     * the user may not edit, which the block renderer route refuses): the same block with the edited post, or null
+     * when it would be the same request.
+     */
+    function fallbackData(attributes, context, editedPostId) {
+        var withoutPost = {};
+
+        Object.keys(context || {}).forEach(function (name) {
+            if (POST_CONTEXT.indexOf(name) === -1) {
+                withoutPost[name] = context[name];
+            }
+        });
+
+        var data = previewData(attributes, withoutPost, editedPostId);
+
+        return JSON.stringify(data) === JSON.stringify(previewData(attributes, context, editedPostId)) ? null : data;
+    }
+
+    function isForbidden(reason) {
+        return Boolean(reason && reason.data && reason.data.status === 403);
+    }
+
+    /** The post being edited, when there is one. */
     function currentPostId(select) {
         var editor = select('core/editor');
-        var id = editor && editor.getCurrentPostId ? editor.getCurrentPostId() : null;
 
-        return typeof id === 'number' && id > 0 ? id : null;
+        return editor && editor.getCurrentPostId ? editor.getCurrentPostId() : null;
     }
 
     function edit(metadata) {
@@ -366,23 +814,33 @@
             var errorState = useState(null);
             var error = errorState[0];
             var setError = errorState[1];
-            var serialized = JSON.stringify(editProps.attributes);
-            var postId = wp.data.useSelect(currentPostId, []);
+            var editedPostId = wp.data.useSelect(currentPostId, []);
+            var request = JSON.stringify({
+                data: previewData(editProps.attributes, editProps.context, editedPostId),
+                fallback: fallbackData(editProps.attributes, editProps.context, editedPostId)
+            });
 
             useEffect(function () {
-                var controller = typeof window.AbortController === 'function' ? new window.AbortController() : null;
-                var timer = window.setTimeout(function () {
-                    var data = { attributes: editProps.attributes, context: 'edit' };
+                var controller = typeof root.AbortController === 'function' ? new root.AbortController() : null;
+                var datas = JSON.parse(request);
 
-                    if (postId) {
-                        data.post_id = postId;
-                    }
-
-                    wp.apiFetch({
+                function fetchPreview(data) {
+                    return wp.apiFetch({
                         path: '/wp/v2/block-renderer/' + metadata.name,
                         method: 'POST',
                         data: data,
                         signal: controller ? controller.signal : undefined
+                    });
+                }
+
+                var timer = root.setTimeout(function () {
+                    fetchPreview(datas.data).catch(function (reason) {
+                        // A post the user may not edit: the block with the edited post rather than an error.
+                        if (datas.fallback !== null && isForbidden(reason)) {
+                            return fetchPreview(datas.fallback);
+                        }
+
+                        throw reason;
                     }).then(function (response) {
                         setError(null);
                         setHtml(response && typeof response.rendered === 'string' ? response.rendered : '');
@@ -394,20 +852,17 @@
                 }, html === null ? 0 : REFRESH_DELAY);
 
                 return function () {
-                    window.clearTimeout(timer);
+                    root.clearTimeout(timer);
 
                     if (controller) {
                         controller.abort();
                     }
                 };
-            }, [serialized, postId]);
+            }, [request]);
 
             var body = useMemo(function () {
                 return html === null ? null : toBody(html);
             }, [html]);
-            var viewRoot = useMemo(function () {
-                return body === null ? null : rootOf(body);
-            }, [body]);
 
             // The error of the last preview wins over an older HTML: the block shows what is wrong now.
             if (error !== null || body === null) {
@@ -417,17 +872,7 @@
             }
 
             // Rebuilt on every render, not memoized: the block props change with the selection, and carry the ref.
-            if (viewRoot) {
-                return toElement(viewRoot, 0, blockProps);
-            }
-
-            var children = toElements(body.childNodes);
-
-            if (isDebug()) {
-                children.unshift(el(wp.components.Notice, { key: 'hexablock-root', status: 'warning', isDismissible: false }, ROOT_WARNING));
-            }
-
-            return el.apply(null, ['div', blockProps].concat(children));
+            return render(body, blockProps);
         }
 
         Edit.displayName = 'HexaBlockEdit(' + metadata.name + ')';
@@ -448,6 +893,8 @@
     root.hexablock.blocks = {
         edit: edit,
         save: save,
-        parse: parse
+        parse: parse,
+        previewData: previewData,
+        fallbackData: fallbackData
     };
 }(window.wp, window));

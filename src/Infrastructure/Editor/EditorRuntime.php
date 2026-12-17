@@ -17,7 +17,7 @@ final readonly class EditorRuntime
     public const string HANDLE = 'hexablock-block-editor';
 
     /** WordPress scripts the runtime uses. */
-    private const array DEPENDENCIES = ['wp-api-fetch', 'wp-block-editor', 'wp-blocks', 'wp-components', 'wp-data', 'wp-element'];
+    private const array DEPENDENCIES = ['wp-api-fetch', 'wp-block-editor', 'wp-blocks', 'wp-components', 'wp-compose', 'wp-data', 'wp-element'];
 
     /**
      * @param  bool  $isDebug  in debug mode, the runtime warns in the editor about views it cannot edit as they are
