@@ -8,10 +8,14 @@ use Pollora\HexaBlock\Core\Domain\Assets\AssetUrl;
 use Pollora\HexaBlock\Core\Domain\Contracts\AssetUrls;
 use Pollora\HexaBlock\Core\Domain\Contracts\Hooks;
 use Pollora\HexaBlock\Core\Domain\Exceptions\InvalidOverrideFilterResultException;
+use Pollora\HexaBlock\Core\Domain\Exceptions\UnavailableAssetBuildException;
 
 /**
  * The URL of a file of a block: the first source that serves it (a Vite build before the plain file), then the
  * `pollora/hexablock/asset_url` filter, which may replace it (a CDN) or give one the sources could not.
+ *
+ * A URL the filter replaces still serves the same file: its version (cache busting), its path (inline printing and the
+ * `-rtl.css` sibling) and what it needs stay those the source found.
  */
 final readonly class AssetUrlChain
 {
@@ -29,6 +33,7 @@ final readonly class AssetUrlChain
      * @param  string  $block  the name of the block, handed to the filter
      *
      * @throws InvalidOverrideFilterResultException when a callback of the filter returns something else than a URL or null
+     * @throws UnavailableAssetBuildException when the build that holds the file cannot serve it yet
      */
     public function url(string $path, string $block): ?AssetUrl
     {
@@ -48,7 +53,8 @@ final readonly class AssetUrlChain
             $url === null, $url === false, $url === '' => null,
             ! is_string($url) => throw InvalidOverrideFilterResultException::url(self::FILTER, $block, $url),
             $url === $found?->url => $found,
-            default => new AssetUrl($url, scripts: $found->scripts ?? []),
+            $found instanceof AssetUrl => $found->movedTo($url),
+            default => new AssetUrl($url),
         };
     }
 }

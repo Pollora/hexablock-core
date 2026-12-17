@@ -106,13 +106,15 @@ echo $resolver->report($card)->toText(); // or ->toArray()
 
 ## Loading the overridden styles and scripts
 
-An overridden `style.css`, `editor.css` or `view.js` must reach the editor as well as the site. The editor of WordPress 7.0+ renders the blocks in an **iframe** when every block has `apiVersion: 3`, and that iframe loads only what the `block.json` of the registered blocks declares (and theme.json). So the winning file of the chain is registered under the handle WordPress gives the field of `block.json`, when WordPress reads that `block.json`, before it registers the block:
+An overridden `style.css`, `editor.css` or `view.js` must reach the editor as well as the site. The editor of WordPress 7.0+ renders the blocks in an **iframe** when every block has `apiVersion: 3`, and that iframe loads only what the `block.json` of the registered blocks declares (and theme.json). So the winning file of the chain is put into the field of `block.json` when WordPress reads that `block.json`, before it registers the block:
 
 ```php
 use Pollora\HexaBlock\Core\Infrastructure\Assets\BlockAssetHooksFactory;
 
-BlockAssetHooksFactory::create($resolver)->register(); // before init; the default resolver when none is given
+BlockAssetHooksFactory::create($resolver)->register(); // before init
 ```
+
+Pass the resolver the project already uses: the hooks see every directory added to it, even after they are created (`$resolver->addDirectory()` on another resolver is invisible to them). Without a resolver, they create one of their own.
 
 | File of the chain | Field of `block.json` | Loaded |
 | --- | --- | --- |
@@ -120,10 +122,16 @@ BlockAssetHooksFactory::create($resolver)->register(); // before init; the defau
 | `editor.css` | `editorStyle` | in the editor |
 | `view.js` | `viewScriptModule` | on the site, as a script module |
 
-- **The override replaces the block's file**, it is not loaded in addition. Every `file:` entry of the field gives way to the override; the handles the field names (`"wp-components"`) stay. Without an override, nothing changes.
+- **The override replaces the entry of the block it stands for**, and nothing else: a `style.css` override takes the place of the first `file:` entry of `style` named `style.css`, next to the `block.json` or in a folder below it (`file:./style.css`, `file:style.css`, `file:./build/style.css`), whether the field is a string or a list. The other entries of the field stay where they are: the named handles (`"wp-components"`, a handle a partial `block.json` added) and the other files of the block (`file:./extra.css`). Without an override, nothing changes.
+- **A field that names no file of that name gets the override at the end**, loaded with what the field names: a field left out, named handles only, or files named otherwise. That is the case of a block built by `@wordpress/scripts` (`create-block`), whose `block.json` names `file:./style-index.css` and `file:./index.css`: a `style.css` or `editor.css` override is added to the block's styles, it does not replace them. Its `file:./view.js` (or `file:./build/view.js`) is replaced.
+- Registering the hooks twice (a plugin and a theme each register theirs) puts the override in the field once.
+- The override is registered under a handle of its own, `hexablock-override/{block}/{field}` (`hexablock-override/hexablock/card/editor-style`), which WordPress never generates: it cannot take the place of a named handle.
 - Every block registered from a `block.json` is concerned, except those of WordPress (`core/*`), whose styles may come from one shared stylesheet.
-- A plain file is served from the theme, the plugin or the directory that holds it, as WordPress builds their URLs (a moved content directory, such as Bedrock's `web/app`, included), with its modification time as version, its `-rtl.css` sibling on a right-to-left site, and the `view.asset.php` of a `view.js` when a build wrote one. A file outside the themes, the plugins and the content directory has no URL: the block keeps its own file, with a warning in debug mode.
-- `pollora/hexablock/asset_url` receives the URL found (or null), the path and the block name, and returns a URL, or null to keep the block's file:
+- A plain file is served from the theme, the plugin or the directory that holds it, as WordPress builds their URLs (a moved content directory, such as Bedrock's `web/app`, included), with its modification time as version and its `-rtl.css` sibling on a right-to-left site. Symbolic links are followed as WordPress follows them: a theme in a linked folder, an active plugin linked into the plugins directory (a Composer `path` repository, whose `__DIR__` is outside it), a folder linked into the must-use plugins directory. A file outside the themes, the plugins, the content directory and the WordPress directory has no URL: the block keeps its own file, with a warning in debug mode.
+- **A theme whose folder WordPress does not serve** (outside the content directory, the WordPress directory and the plugins directories, which is where `get_theme_root_uri()` can find a URL) gives its plain files no URL either: the block keeps its own file, with a warning in debug mode. This is the case of a **Pollora** project, whose themes sit in `themes/` at the root of the project and serve their files through their Vite build only: list the overrides among the entries of the build and give it to the factory (`ViteBuild::pollora()`, below).
+- An overridden `view.js` is registered with the dependencies of the `view.asset.php` next to it, and without one, with those of the `view.asset.php` next to the block's view script it replaces (`build/view.asset.php` for `file:./build/view.js`): an override that imports what the block's script imports (`@wordpress/interactivity`) needs nothing more. An override that imports another module lists it in a `view.asset.php` of its own (`<?php return ['dependencies' => ['@wordpress/interactivity', '@acme/store']];`), whose `version` is used too.
+- A block that loads its `view.js` as a classic script (`"viewScript": "file:./view.js"`, or `script`) and has no `viewScriptModule` keeps it: a `view.js` override is a script module, and both would run. The override is not loaded, with a warning in debug mode.
+- `pollora/hexablock/asset_url` receives the URL found (or null), the path and the block name, and returns a URL, or null to keep the block's file. A URL it changes serves the same file from elsewhere: the version, the path (inline printing of a small stylesheet) and the `-rtl.css` sibling stay those of the file:
 
   ```php
   add_filter('pollora/hexablock/asset_url', fn (?string $url, string $path) => str_replace(home_url(), 'https://cdn.example.com', (string) $url), 10, 2);
@@ -131,23 +139,38 @@ BlockAssetHooksFactory::create($resolver)->register(); // before init; the defau
 
 A callback of a layer filter (`pollora/hexablock/style`...) or of `pollora/hexablock/asset_url` that returns anything else than a string or null does not stop the site: the block keeps its own file, with a warning in debug mode (`WP_DEBUG`) that names the filter.
 
+Limits: fields given as arguments of `register_block_type()` (`['style' => ...]`) replace those of `block.json` after it is read, so they are not overridden. A block registered a second time in the same request finds the handles WordPress generated the first time (`hexablock-card-style`), which WordPress returns before the override: a warning says so in debug mode.
+
 ### Vite
 
-A file a Vite build serves is resolved through the containers of [`pollora/assets`](https://github.com/Pollora/assets), declared as that package documents them, nothing more:
+A file a Vite build serves is read from that build: give the builds to the factory. `ViteBuild` takes the folder WordPress serves and its URL, and the layout of `@pollora/vite-config` in a classic theme, a plugin or a Bedrock site (`layout: 'standalone'`): `build/manifest.json` and the `hot` file at the root. `buildDirectory`, `hotFile` and `manifest` take the values given on the JS side otherwise, and `root` the folder Vite runs from when it is not the public folder.
 
 ```php
-use Pollora\Asset\Asset;
+use Pollora\HexaBlock\Core\Infrastructure\Assets\ViteBuild;
 
-Asset::addContainer('theme', [
-    'hot_file' => get_stylesheet_directory().'/hot',
-    'build_directory' => 'build',
-    'manifest_path' => 'manifest.json',
-    'public_path' => get_stylesheet_directory(),
-    'public_url' => get_stylesheet_directory_uri(),
-]);
+BlockAssetHooksFactory::create($resolver, vite: [
+    new ViteBuild(get_stylesheet_directory(), get_stylesheet_directory_uri()),
+])->register();
 ```
 
-An override under the `public_path` of a container is looked up by its path from there (`hexablock/card/style.css`), the key of the manifest and the path on the dev server, so list it among the entries of the build. While the dev server runs (the `hot` file exists), the file comes from it; otherwise from the build, when the manifest lists it; otherwise it is served as a plain file. The container's `base_path` does not apply: an override lives where the chain finds it. A `view.js` built with `@roots/vite-plugin` (which `@pollora/vite-config` adds) turns its `@wordpress/*` imports into globals and lists their scripts in `editor.deps.json`: those scripts are enqueued where the block renders, with the module. The list is the build's, not the file's, so keep the editor code of a theme in another build than its view scripts if the site must not load the editor's scripts.
+In a **Pollora** project, `@pollora/vite-config` (default layout) runs Vite from the theme (`themes/acme`), builds into `public/build/theme/acme` and writes the hot file to `public/acme.hot`. `ViteBuild::pollora()` describes that layout (`type` and `name` as given on the JS side, for a plugin or a module):
+
+```php
+BlockAssetHooksFactory::create($resolver, vite: [
+    ViteBuild::pollora(base_path('themes/acme'), public_path(), home_url()),
+])->register();
+```
+
+An override under the folder Vite runs from is looked up by its path from there (`hexablock/card/style.css`), the key of the manifest and the path on the dev server, so list it among the entries of the build:
+
+- while the dev server runs (its `hot` file holds its URL), the file comes from it, without a version;
+- otherwise, from the build when the manifest lists it, with the stylesheets a `view.js` and its chunks import (loaded where the block renders);
+- a file the manifest does not list is served as a plain file;
+- without a running dev server and a readable manifest (not built yet, or a manifest that is not a Vite manifest), the files of the build are not served: the block keeps its own file, with a warning in debug mode.
+
+Limits of a Vite build: a built stylesheet has no path on disk for WordPress, so it is never printed inline and has no `-rtl.css` sibling. A `hot` file left behind by a dev server that stopped without removing it (a crash) still sends the files to that server, where they are not found: delete it. The manifest is read again when it changes, but the handles of a block are registered when the block is: a process that serves many requests (a worker) loads a new build once it registers its blocks again.
+
+A `view.js` built with `@roots/vite-plugin` (which `@pollora/vite-config` adds) turns its `@wordpress/*` imports into globals (`wp.domReady`) and lists their scripts in `editor.deps.json`: those scripts are enqueued where the block renders, with the module. The list is the build's, not the file's, so keep the editor code of a theme in another build than its view scripts if the site must not load the editor's scripts. That plugin also turns `@wordpress/interactivity` into `wp.interactivity`, which WordPress does not define (it ships the Interactivity API as a script module only), and the built file declares no module dependency. A view script that uses the Interactivity API is therefore built without `@roots/vite-plugin`, with `@wordpress/interactivity` marked as external (`build.rollupOptions.external`), and gets that dependency from the block's `view.asset.php`, or from a `view.asset.php` next to the override.
 
 ### Adding a stylesheet instead of replacing it
 

@@ -69,11 +69,15 @@ it('has no URL for a file no source serves', function (): void {
     expect(asset_url_chain([asset_source([])])->url('/elsewhere/style.css', 'hexablock/card'))->toBeNull();
 });
 
-it('lets a callback of the filter give or replace the URL', function (): void {
-    $chain = asset_url_chain([asset_source(['/theme/card/view.js' => new AssetUrl('https://example.test/view.js', '1', '/theme/card/view.js', ['wp-i18n'])])], fn (?string $url): string => 'https://cdn.test/view.js');
+it('lets a callback of the filter move the URL, and keeps the version, path, scripts and stylesheets of the file', function (): void {
+    $found = new AssetUrl('https://example.test/view.js', '1', '/theme/card/view.js', ['wp-i18n'], ['https://example.test/view.css']);
+    $chain = asset_url_chain([asset_source(['/theme/card/view.js' => $found])], fn (?string $url): string => 'https://cdn.test/view.js');
 
-    expect($chain->url('/theme/card/view.js', 'hexablock/card'))->toEqual(new AssetUrl('https://cdn.test/view.js', scripts: ['wp-i18n']))
-        ->and(asset_url_chain([], fn (?string $url): string => 'https://cdn.test/a.css')->url('/a.css', 'hexablock/card'))->toEqual(new AssetUrl('https://cdn.test/a.css'));
+    expect($chain->url('/theme/card/view.js', 'hexablock/card'))->toEqual(new AssetUrl('https://cdn.test/view.js', '1', '/theme/card/view.js', ['wp-i18n'], ['https://example.test/view.css']));
+});
+
+it('lets a callback of the filter give a URL no source found', function (): void {
+    expect(asset_url_chain([], fn (?string $url): string => 'https://cdn.test/a.css')->url('/a.css', 'hexablock/card'))->toEqual(new AssetUrl('https://cdn.test/a.css'));
 });
 
 it('lets a callback of the filter keep the file of the block', function (mixed $result): void {

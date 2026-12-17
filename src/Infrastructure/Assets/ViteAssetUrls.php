@@ -4,145 +4,261 @@ declare(strict_types=1);
 
 namespace Pollora\HexaBlock\Core\Infrastructure\Assets;
 
-use Closure;
-use Pollora\Asset\Domain\Contracts\ViteManagerInterface;
-use Pollora\Asset\Domain\Exceptions\AssetException;
-use Pollora\Asset\Domain\Models\AssetContainer;
-use Pollora\Asset\Infrastructure\WordPress\NativeViteManager;
+use JsonException;
 use Pollora\HexaBlock\Core\Domain\Assets\AssetUrl;
 use Pollora\HexaBlock\Core\Domain\Contracts\AssetUrls;
+use Pollora\HexaBlock\Core\Domain\Exceptions\UnavailableAssetBuildException;
 
 /**
- * Adapter: the URL of a file that a Vite build serves, through the containers of `pollora/assets`.
+ * Adapter: the URL of a file that a Vite build serves, read from the two files the build leaves behind.
  *
- * A file belongs to the container whose `public_path` holds it: the root of a theme or a plugin built with
- * `@pollora/vite-config` in its standalone layout. Its key is its path from there (`hexablock/card/style.css`): the key
- * of the Vite manifest and the path on the dev server. While the dev server runs (the container's `hot` file exists),
- * the file is served by it; otherwise by the build, when the manifest lists it. A file the build does not list, or a
- * container without a build, is left to the next source (the plain file).
+ * A file belongs to the build whose root holds it (the folder Vite runs from: the theme or the plugin). Its key is its
+ * path from there (`hexablock/card/style.css`): the key of the Vite manifest and the path on the dev server.
  *
- * The container is read as `pollora/assets` reads it, with one difference: its `base_path` (where `Asset::add()`
- * looks for entry points) does not apply, because an override lives where the chain finds it, not under the assets
- * folder. The framework's block registrar resolves block files the same way.
+ * The manifest is read once, and again when it changes (a new build), so a process that serves many requests (a
+ * worker) does not keep an old one. The handles of a block, though, are registered when the block is: such a process
+ * sees a new build once it registers its blocks again.
+ *
+ * - While the dev server runs, its `hot` file holds its URL (`http://localhost:5173`, written by `laravel-vite-plugin`,
+ *   which `@pollora/vite-config` uses): the file is served by it, at that URL followed by its key.
+ * - Otherwise the build's `manifest.json` (Vite's `build.manifest`) maps each entry to the file it built
+ *   (`{"hexablock/card/view.js": {"file": "assets/view-4f2a9c.js", "css": [...], "imports": [...]}}`): the built file is
+ *   served, with the stylesheets the entry and its chunks import. A file the manifest does not list is not an entry of
+ *   the build: it is left to the next source (the plain file).
+ * - A build with neither a running dev server nor a readable manifest cannot serve its files, and they are not served
+ *   as they are either, since the build may have to process them: an exception says so, and the block keeps its own file.
  */
 final class ViteAssetUrls implements AssetUrls
 {
     /** The manifest key of the list of scripts that `@roots/vite-plugin` writes. */
     public const string DEPENDENCIES = 'editor.deps.json';
 
-    /** @var array<string, ViteManagerInterface> */
-    private array $managers = [];
+    /** @var list<array{root: string, build: ViteBuild}>|null the builds by the real folder of their keys, the longest first */
+    private ?array $roots = null;
 
-    /** @var array<string, list<non-empty-string>> */
-    private array $scripts = [];
+    /** @var array<string, array{version: string, manifest: array<array-key, mixed>}> the manifests read, by path */
+    private array $manifests = [];
 
     /**
-     * @param  Closure(): iterable<AssetContainer>  $containers  the containers the project declared
+     * @param  list<ViteBuild>  $builds
      */
-    public function __construct(private readonly Closure $containers) {}
+    public function __construct(private readonly array $builds) {}
 
+    /**
+     * @throws UnavailableAssetBuildException when the build that holds the file has no running dev server and no
+     *                                        readable manifest
+     */
     public function url(string $path): ?AssetUrl
     {
         $file = self::real($path);
 
-        if ($file === null) {
+        if ($file === null || ! is_file($file)) {
             return null;
         }
 
-        foreach (($this->containers)() as $container) {
-            $root = self::real((string) $container->getPublicPath());
-
-            if ($root === null || $container->getPublicUrl() === null || ! str_starts_with($file, $root.'/')) {
-                continue;
-            }
-
-            $url = $this->asset($container, substr($file, strlen($root) + 1));
-
-            if ($url !== null) {
-                return new AssetUrl($url, scripts: $this->scripts($container));
+        foreach ($this->roots() as ['root' => $root, 'build' => $build]) {
+            if (str_starts_with($file, $root.'/')) {
+                return $this->serve($build, substr($file, strlen($root) + 1), $file);
             }
         }
 
         return null;
     }
 
-    private function asset(AssetContainer $container, string $key): ?string
+    private function serve(ViteBuild $build, string $key, string $file): ?AssetUrl
     {
-        $vite = $this->managers[$container->getName()] ??= new NativeViteManager(new AssetContainer($container->getName(), [
-            'hot_file' => $container->getHotFile(),
-            'build_directory' => $container->getBuildDirectory(),
-            'manifest_path' => $container->getManifestPath(),
-            'base_path' => '',
-            'public_path' => $container->getPublicPath(),
-            'public_url' => $container->getPublicUrl(),
-        ]));
+        $server = self::devServer($build);
 
-        if (! $vite->isRunningHot() && ! is_file($this->manifestFile($container))) {
+        if ($server !== null) {
+            return new AssetUrl($server.'/'.self::encode($key));
+        }
+
+        $manifest = $this->manifest($build, $file);
+
+        if (! array_key_exists($key, $manifest)) {
             return null;
         }
 
-        try {
-            $url = $vite->asset($key);
-        } catch (AssetException) {
-            return null;
+        $built = self::builtFile($manifest, $key);
+
+        if ($built === null) {
+            throw UnavailableAssetBuildException::invalidManifest($file, $build->manifestPath());
         }
 
-        return $url === '' ? null : $url;
+        $styles = [];
+
+        foreach (self::stylesheets($manifest, $key) as $stylesheet) {
+            $styles[] = $build->buildUrl().'/'.self::encode($stylesheet);
+        }
+
+        return new AssetUrl($build->buildUrl().'/'.self::encode($built), scripts: $this->scripts($build, $manifest), styles: $styles);
     }
 
     /**
-     * The classic scripts the build needs, from the `editor.deps.json` that `@roots/vite-plugin` writes next to its
-     * manifest: the handles of the `@wordpress/*` packages it turned into globals (`wp-dom-ready`). The list is the
-     * build's, not one file's. While the dev server runs, the list of the last build is used, when there is one.
-     *
-     * @return list<non-empty-string>
+     * The URL of the dev server while it runs: the content of the hot file, when it is an http(s) URL.
      */
-    private function scripts(AssetContainer $container): array
+    private static function devServer(ViteBuild $build): ?string
     {
-        $name = $container->getName();
+        $hot = $build->hotFilePath();
 
-        if (isset($this->scripts[$name])) {
-            return $this->scripts[$name];
+        if (! is_file($hot)) {
+            return null;
         }
 
-        $manifest = self::json($this->manifestFile($container));
-        $entry = $manifest[self::DEPENDENCIES] ?? null;
-        $file = is_array($entry) && is_string($entry['file'] ?? null) ? $entry['file'] : null;
-        $handles = $file === null ? [] : self::json($this->buildDirectory($container).'/'.ltrim($file, '/'));
+        $url = rtrim(trim((string) file_get_contents($hot)), '/');
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $host = parse_url($url, PHP_URL_HOST);
+
+        return in_array($scheme, ['http', 'https'], true) && is_string($host) && $host !== '' ? $url : null;
+    }
+
+    /**
+     * @return array<array-key, mixed>
+     *
+     * @throws UnavailableAssetBuildException when the manifest is missing, or is not a JSON object
+     */
+    private function manifest(ViteBuild $build, string $file): array
+    {
+        $path = $build->manifestPath();
+        clearstatcache(true, $path);
+
+        if (! is_file($path)) {
+            throw UnavailableAssetBuildException::missingManifest($file, $path);
+        }
+
+        // Its modification time and size: a new build changes one of them, short of being written twice in a second at
+        // the same size.
+        $version = filemtime($path).':'.filesize($path);
+
+        if (($this->manifests[$path]['version'] ?? null) === $version) {
+            return $this->manifests[$path]['manifest'];
+        }
+
+        try {
+            $manifest = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw UnavailableAssetBuildException::invalidManifest($file, $path);
+        }
+
+        if (! is_array($manifest) || ($manifest !== [] && array_is_list($manifest))) {
+            throw UnavailableAssetBuildException::invalidManifest($file, $path);
+        }
+
+        $this->manifests[$path] = ['version' => $version, 'manifest' => $manifest];
+
+        return $manifest;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $manifest
+     */
+    private static function builtFile(array $manifest, string $key): ?string
+    {
+        $entry = $manifest[$key] ?? null;
+        $file = is_array($entry) ? ($entry['file'] ?? null) : null;
+
+        return is_string($file) && $file !== '' ? $file : null;
+    }
+
+    /**
+     * The stylesheets an entry needs: those of the chunks it imports, then its own, each once.
+     *
+     * @param  array<array-key, mixed>  $manifest
+     * @param  array<string, true>  $seen
+     * @return list<string>
+     */
+    private static function stylesheets(array $manifest, string $key, array &$seen = []): array
+    {
+        if (isset($seen[$key])) {
+            return [];
+        }
+
+        $seen[$key] = true;
+        $entry = $manifest[$key] ?? null;
+
+        if (! is_array($entry)) {
+            return [];
+        }
+
+        $styles = [];
+
+        foreach (is_array($entry['imports'] ?? null) ? $entry['imports'] : [] as $import) {
+            if (is_string($import)) {
+                array_push($styles, ...self::stylesheets($manifest, $import, $seen));
+            }
+        }
+
+        foreach (is_array($entry['css'] ?? null) ? $entry['css'] : [] as $css) {
+            if (is_string($css) && $css !== '') {
+                $styles[] = $css;
+            }
+        }
+
+        return array_values(array_unique($styles));
+    }
+
+    /**
+     * The classic scripts the build needs, from the `editor.deps.json` that `@roots/vite-plugin` writes and lists in the
+     * manifest: the handles of the `@wordpress/*` packages it turned into globals (`wp-dom-ready`). The list is the
+     * build's, not one file's.
+     *
+     * @param  array<array-key, mixed>  $manifest
+     * @return list<non-empty-string>
+     */
+    private function scripts(ViteBuild $build, array $manifest): array
+    {
+        $file = self::builtFile($manifest, self::DEPENDENCIES);
+        $path = $file === null ? null : $build->buildPath().'/'.ltrim($file, '/');
+
+        if ($path === null || ! is_file($path)) {
+            return [];
+        }
+
+        try {
+            $handles = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return [];
+        }
 
         $scripts = [];
 
-        foreach ($handles as $handle) {
+        foreach (is_array($handles) ? $handles : [] as $handle) {
             if (is_string($handle) && $handle !== '') {
                 $scripts[] = $handle;
             }
         }
 
-        return $this->scripts[$name] = $scripts;
-    }
-
-    private function manifestFile(AssetContainer $container): string
-    {
-        return $this->buildDirectory($container).'/'.$container->getManifestPath();
-    }
-
-    private function buildDirectory(AssetContainer $container): string
-    {
-        return rtrim((string) $container->getPublicPath(), '/').'/'.trim($container->getBuildDirectory(), '/');
+        return $scripts;
     }
 
     /**
-     * @return array<array-key, mixed>
+     * @return list<array{root: string, build: ViteBuild}>
      */
-    private static function json(string $file): array
+    private function roots(): array
     {
-        if (! is_file($file)) {
-            return [];
+        if ($this->roots !== null) {
+            return $this->roots;
         }
 
-        $decoded = json_decode((string) file_get_contents($file), true);
+        $roots = [];
 
-        return is_array($decoded) ? $decoded : [];
+        foreach ($this->builds as $build) {
+            $root = self::real($build->sourcePath());
+
+            if ($root !== null) {
+                $roots[] = ['root' => $root, 'build' => $build];
+            }
+        }
+
+        // A plugin built on its own may sit in a theme built on its own: the longest folder that holds the file wins.
+        usort($roots, static fn (array $a, array $b): int => strlen($b['root']) <=> strlen($a['root']));
+
+        return $this->roots = $roots;
+    }
+
+    private static function encode(string $path): string
+    {
+        return implode('/', array_map(rawurlencode(...), explode('/', ltrim($path, '/'))));
     }
 
     private static function real(string $path): ?string

@@ -4,6 +4,17 @@
         "src": "hexablock/asset-card/style.css",
         "isEntry": true
     },
+    "hexablock/asset-card/view.js": {
+        "file": "assets/view-9c1d2e.js",
+        "src": "hexablock/asset-card/view.js",
+        "isEntry": true,
+        "imports": ["_shared-8d9e0f.js"],
+        "css": ["assets/view-5e6f70.css"]
+    },
+    "_shared-8d9e0f.js": {
+        "file": "assets/shared-8d9e0f.js",
+        "css": ["assets/shared-1a2b3c.css"]
+    },
     "editor.deps.json": {
         "file": "assets/editor.deps-7b1e0d.json",
         "src": "editor.deps.json"
