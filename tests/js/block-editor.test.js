@@ -12,7 +12,7 @@ const harness = require('./harness.js');
 const { nodes, innerBlocks, createClock, createApiFetch, settle } = harness;
 
 /** The token of the previews of these tests, which the server draws at random for each preview. */
-const TOKEN = '0123456789abcdef0123456789abcdef';
+const TOKEN = 'ab'.repeat(16);
 
 /** The runtime, rendering each HTML as a preview the server signed with TOKEN; raw() renders it as it is. */
 function load(options) {
