@@ -94,3 +94,33 @@ it('records one patch per call, in order, named after the call', function (): vo
         "Blocks::extend('hexablock/card')->defaults()",
     ])->and(extend_card(fn (BlockExtension $card) => $card->defaults(['color' => 'vert'])->defaults(['color' => 'rouge']))['attributes']['color']['default'])->toBe('rouge');
 });
+
+it('sets an object default as a whole, and empties it with an empty one', function (): void {
+    $patches = [];
+    $card = new BlockExtension('hexablock/card', function (MetadataPatch $patch) use (&$patches): void {
+        $patches[] = $patch;
+    });
+    $metadata = ['name' => 'hexablock/card', 'attributes' => ['style' => ['type' => 'object', 'default' => ['color' => 'bleu', 'size' => 'm']]]];
+
+    $card->defaults(['style' => ['color' => 'rouge']]);
+    $replaced = (new MetadataMerger)->merge($metadata, ...$patches)->metadata;
+    $card->defaults(['style' => []]);
+    $emptied = (new MetadataMerger)->merge($metadata, ...$patches)->metadata;
+
+    expect($replaced['attributes']['style']['default'])->toBe(['color' => 'rouge'])
+        ->and($emptied['attributes']['style']['default'])->toBe([]);
+});
+
+it('refuses a default for an attribute the block does not have, with a warning', function (): void {
+    $patches = [];
+    (new BlockExtension('hexablock/card', function (MetadataPatch $patch) use (&$patches): void {
+        $patches[] = $patch;
+    }))->defaults(['typo' => 'x', 'color' => 'rouge']);
+
+    $result = (new MetadataMerger)->merge(card_metadata(), ...$patches);
+
+    expect($result->metadata['attributes'])->not->toHaveKey('typo')
+        ->and($result->metadata['attributes']['color']['default'])->toBe('rouge')
+        ->and($result->warnings)->toHaveCount(1)
+        ->and($result->warnings[0])->toContain('"typo"', "Blocks::extend('hexablock/card')->defaults()");
+});

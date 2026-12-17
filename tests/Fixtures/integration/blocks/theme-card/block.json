@@ -1,0 +1,11 @@
+{
+    "$schema": "https://schemas.wp.org/trunk/block.json",
+    "apiVersion": 3,
+    "name": "hexablock/theme-card",
+    "title": "Theme card",
+    "category": "design",
+    "attributes": {
+        "color": { "type": "string", "default": "bleu" }
+    },
+    "variations": "file:./variations.php"
+}

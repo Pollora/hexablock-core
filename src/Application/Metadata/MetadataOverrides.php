@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pollora\HexaBlock\Core\Application\Metadata;
 
 use Pollora\HexaBlock\Core\Application\Override\OverrideResolver;
+use Pollora\HexaBlock\Core\Domain\Contracts\DebugWarnings;
 use Pollora\HexaBlock\Core\Domain\Contracts\MetadataFiles;
 use Pollora\HexaBlock\Core\Domain\Exceptions\InvalidMetadataFileException;
 use Pollora\HexaBlock\Core\Domain\Exceptions\InvalidOverridableBlockException;
@@ -31,10 +32,20 @@ final class MetadataOverrides
     /** @var array<string, BlockExtension> */
     private array $extensions = [];
 
+    /** @var array<string, true> the blocks merged so far: registered, so a patch made by code comes too late */
+    private array $merged = [];
+
+    /** @var array<string, list<array<array-key, mixed>>> per block, the variations kept for its variations file */
+    private array $pendingVariations = [];
+
+    /** The overrides that took these over: the extensions handed out before record their calls there. */
+    private ?self $successor = null;
+
     public function __construct(
         private readonly OverrideResolver $resolver,
         private readonly MetadataFiles $files,
         private readonly MetadataMerger $merger = new MetadataMerger,
+        private readonly ?DebugWarnings $warnings = null,
     ) {}
 
     /**
@@ -45,24 +56,36 @@ final class MetadataOverrides
      */
     public function extend(string $block): BlockExtension
     {
-        if (preg_match('~^[a-z][a-z0-9-]*/[a-z][a-z0-9-]*\z~', $block) !== 1) {
+        if (preg_match('~^[a-z0-9-]+/[a-z0-9-]+\z~', $block) !== 1) {
             throw InvalidOverridableBlockException::name($block);
         }
 
         return $this->extensions[$block] ??= new BlockExtension($block, function (MetadataPatch $patch) use ($block): void {
-            $this->patches[$block][] = $patch;
+            $this->record($block, $patch);
         });
     }
 
     /**
      * Takes over what code asked from other overrides, before what was asked here: used when the overrides hooked
-     * into WordPress are swapped for new ones, so that a `Blocks::extend()` call made before the swap is kept.
+     * into WordPress are swapped for new ones, so that a `Blocks::extend()` call made before the swap is kept. The
+     * extensions the previous overrides handed out keep working: their next calls are recorded here.
      */
     public function takeOver(self $previous): void
     {
+        if ($previous === $this) {
+            return;
+        }
+
         foreach ($previous->patches as $block => $patches) {
             $this->patches[$block] = [...$patches, ...($this->patches[$block] ?? [])];
         }
+
+        $this->extensions += $previous->extensions;
+        $this->merged += $previous->merged;
+        $this->pendingVariations += $previous->pendingVariations;
+        $previous->patches = [];
+        $previous->successor = $this;
+        $this->successor = null; // These are the overrides in use again, when they had been taken over before.
     }
 
     /**
@@ -82,7 +105,48 @@ final class MetadataOverrides
         [$patches, $warnings] = $this->filePatches($name, $metadata['file'] ?? null);
         $merged = $this->merger->merge($metadata, ...$patches, ...($this->patches[$name] ?? []));
 
-        return new MergedMetadata($merged->metadata, [...$warnings, ...$merged->warnings]);
+        $this->merged[$name] = true;
+        $this->pendingVariations[$name] = $merged->pendingVariations;
+
+        if ($merged->pendingVariations === []) {
+            unset($this->pendingVariations[$name]);
+        }
+
+        return new MergedMetadata($merged->metadata, [...$warnings, ...$merged->warnings], $merged->pendingVariations);
+    }
+
+    /**
+     * The variations of a block whose `block.json` names a variations file, once WordPress has loaded that file:
+     * what the overrides asked for, merged into the list by name. Anything else is returned as it is.
+     */
+    public function variations(string $block, mixed $variations): mixed
+    {
+        $pending = $this->pendingVariations[$block] ?? [];
+
+        if ($pending === [] || ! is_array($variations) || ! array_is_list($variations)) {
+            return $variations;
+        }
+
+        return $this->merger->mergeVariations($variations, $pending);
+    }
+
+    private function record(string $block, MetadataPatch $patch): void
+    {
+        if ($this->successor instanceof self) {
+            $this->successor->record($block, $patch);
+
+            return;
+        }
+
+        if (isset($this->merged[$block])) {
+            $this->warnings?->warn(sprintf(
+                '%s comes too late: the block "%s" is already registered, and its metadata was merged then. Call Blocks::extend() before the block is registered (before init).',
+                $patch->origin,
+                $block,
+            ));
+        }
+
+        $this->patches[$block][] = $patch;
     }
 
     /**

@@ -27,7 +27,8 @@ final class BlockExtension
     ) {}
 
     /**
-     * Sets the default value of attributes, by name: `['color' => 'red']`. `null` removes the default.
+     * Sets the default value of attributes, by name: `['color' => 'red']`. A default is a value, replaced as a whole,
+     * an array included (`[]` empties it); `null` removes the default.
      *
      * @param  array<string, mixed>  $defaults
      */
@@ -61,7 +62,7 @@ final class BlockExtension
     }
 
     /**
-     * Adds variations, or merges into the variations of the same `name`.
+     * Adds variations, or merges into the variations of the same `name`; `[]` empties them. Each item needs a `name`.
      *
      * @param  list<array<string, mixed>>  $variations
      */
@@ -71,7 +72,7 @@ final class BlockExtension
     }
 
     /**
-     * Adds block styles, or merges into the styles of the same `name`.
+     * Adds block styles, or merges into the styles of the same `name`; `[]` empties them. Each item needs a `name`.
      *
      * @param  list<array<string, mixed>>  $styles
      */

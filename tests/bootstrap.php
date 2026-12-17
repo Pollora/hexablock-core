@@ -12,3 +12,13 @@ declare(strict_types=1);
  * Pest: phpunit.xml.dist for the unit suite, phpunit.integration.xml (another bootstrap) for the integration suite.
  */
 require_once dirname(__DIR__).'/vendor/autoload.php';
+
+if (! class_exists('WP_Block_Type')) {
+    /**
+     * The block type of WordPress, as far as the unit tests need it: its name.
+     */
+    class WP_Block_Type
+    {
+        public function __construct(public string $name) {}
+    }
+}

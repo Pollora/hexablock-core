@@ -8,66 +8,223 @@ namespace Pollora\HexaBlock\Core\Domain\Metadata;
  * Merges partial `block.json` files (and the patches made by code) over the metadata of a block, in order, each one
  * over the result of the previous ones:
  *
- * 1. an object is merged key by key, deeply: a patch changes what it names and keeps the rest;
+ * 1. an object is merged key by key, deeply: a patch changes what it names and keeps the rest. A value stays a value:
+ *    an attribute `default`, and the attribute values of a variation or of the `example`, are replaced as a whole;
  * 2. a list is replaced as a whole, so the result reads in the patch and an item can be taken out;
  * 3. except `variations` and `styles`, merged by `name`: an item of a known name is merged with it (rule 1), an item of
- *    a new name is added at the end, the others stay;
+ *    a new name is added at the end, the others stay; an empty list empties them. When the block gives its variations
+ *    as a PHP file, the file is kept and the items are handed back, to merge into the list the file returns;
  * 4. `null` removes the key; `{"name": "x", "remove": true}` removes the variation or style `x`;
  * 5. (the order of the patches is the caller's: least specific first);
- * 6. `name` and `apiVersion` are never changed: a patch that holds them is ignored for those keys, with a warning.
+ * 6. `name`, `apiVersion`, `file` and `render` are never changed: a patch that gives them another value is ignored for
+ *    those keys, with a warning.
  *
- * Pure arrays in, pure arrays out: no file and no WordPress here.
+ * What a patch gives in a shape WordPress cannot use (`variations` that are not a list, an item without a name) is
+ * ignored with a warning. Pure arrays in, pure arrays out: no file and no WordPress here.
  */
 final class MetadataMerger
 {
-    /** Keys a patch cannot change: another name or API version would break the content already saved. */
-    public const array PROTECTED_KEYS = ['name', 'apiVersion'];
+    /** Keys a patch cannot change, with the reason given in the warning. */
+    public const array PROTECTED_KEYS = [
+        'name' => 'content already saved depends on it',
+        'apiVersion' => 'content already saved depends on it',
+        'file' => 'WordPress resolves the view, the variations file and the assets of the block from it',
+        'render' => 'a block finds its view through the override chain (ADR 0001, R2): override the view file instead',
+    ];
 
     /** Lists of objects merged by their `name` instead of being replaced. */
     public const array NAMED_LISTS = ['variations', 'styles'];
+
+    /**
+     * Places where the metadata holds a value, not a structure: replaced as a whole, never merged key by key. `*` is
+     * any key, or any item of a named list.
+     */
+    private const array VALUES = [
+        ['attributes', '*', 'default'],
+        ['example', 'attributes', '*'],
+        ['variations', '*', 'attributes', '*'],
+        ['variations', '*', 'example', 'attributes', '*'],
+    ];
 
     /**
      * @param  array<array-key, mixed>  $metadata
      */
     public function merge(array $metadata, MetadataPatch ...$patches): MergedMetadata
     {
+        $original = $metadata;
         $warnings = [];
+        $pending = [];
 
         foreach ($patches as $patch) {
             foreach ($patch->values as $key => $value) {
-                if (in_array($key, self::PROTECTED_KEYS, true)) {
-                    $warnings[] = sprintf(
-                        'The key "%s" of %s is ignored: a metadata override cannot change it, since content already saved depends on it.',
-                        $key,
-                        $patch->origin,
-                    );
+                if (is_string($key) && array_key_exists($key, self::PROTECTED_KEYS)) {
+                    if (($original[$key] ?? null) !== $value) {
+                        $warnings[] = sprintf(
+                            'The key "%s" of %s is ignored: a metadata override cannot change it, since %s.',
+                            $key,
+                            $patch->origin,
+                            self::PROTECTED_KEYS[$key],
+                        );
+                    }
 
                     continue;
                 }
 
                 if ($value === null) {
                     unset($metadata[$key]);
+                    $pending = $key === 'variations' ? [] : $pending;
 
                     continue;
                 }
 
-                $current = $metadata[$key] ?? null;
+                if (in_array($key, self::NAMED_LISTS, true)) {
+                    // A full block.json copied in a theme repeats the variations file of the block: nothing to do.
+                    if (is_string($value) && $value === ($original[$key] ?? null)) {
+                        continue;
+                    }
 
-                $metadata[$key] = in_array($key, self::NAMED_LISTS, true) && self::isList($value) && ($current === null || self::isList($current))
-                    ? self::mergeNamedList(self::isList($current) ? $current : [], $value)
-                    : self::mergeValue($current, $value);
+                    $items = $this->namedItems((string) $key, $value, $patch, $warnings);
+
+                    if ($items === null) {
+                        continue;
+                    }
+
+                    $current = $metadata[$key] ?? null;
+
+                    // No list to merge into: the block gives its variations as a file, or not at all (WordPress may
+                    // build them with a variation_callback, which a `variations` key would override). The items
+                    // wait for the list WordPress builds.
+                    if ($key === 'variations' && (is_string($current) || $current === null) && $value !== []) {
+                        $pending = [...$pending, ...$items];
+
+                        continue;
+                    }
+
+                    $metadata[$key] = $value === [] ? [] : self::mergeNamedList(self::isList($current) ? $current : [], $items, (string) $key);
+                    $pending = $key === 'variations' ? [] : $pending;
+
+                    continue;
+                }
+
+                if ($key === 'supports' && ! self::isMap($value)) {
+                    $warnings[] = sprintf('The key "supports" of %s is ignored: an override gives it as an object.', $patch->origin);
+
+                    continue;
+                }
+
+                if ($key === 'attributes') {
+                    $value = $this->attributes($value, $metadata['attributes'] ?? [], $patch, $warnings);
+
+                    if ($value === null) {
+                        continue;
+                    }
+                }
+
+                $metadata[$key] = self::mergeValue($metadata[$key] ?? null, $value, [(string) $key]);
             }
         }
 
-        return new MergedMetadata($metadata, $warnings);
+        return new MergedMetadata($metadata, $warnings, $pending);
     }
 
     /**
-     * Rules 1, 2 and 4: an object over an object merges, anything else replaces.
+     * Merges items of `variations`, as {@see self::merge()} kept them for a variations file, into the list that file
+     * returns: by name, `remove: true` removing one.
+     *
+     * @param  list<mixed>  $variations
+     * @param  list<array<array-key, mixed>>  $items
+     * @return list<mixed>
      */
-    private static function mergeValue(mixed $current, mixed $patch): mixed
+    public function mergeVariations(array $variations, array $items): array
     {
-        if (! self::isMap($patch)) {
+        return self::mergeNamedList($variations, $items, 'variations');
+    }
+
+    /**
+     * The attributes of a patch WordPress can use, or null when the patch does not give an object of attributes. A new
+     * attribute needs a `type`: WordPress validates every attribute against its schema, and calls one without a type
+     * a mistake (`rest_validate_value_from_schema()`).
+     *
+     * @param  list<string>  $warnings
+     * @return array<array-key, mixed>|null
+     */
+    private function attributes(mixed $value, mixed $current, MetadataPatch $patch, array &$warnings): ?array
+    {
+        if (! self::isMap($value)) {
+            $warnings[] = sprintf('The key "attributes" of %s is ignored: an override gives it as an object of attributes, by name.', $patch->origin);
+
+            return null;
+        }
+
+        $current = is_array($current) ? $current : [];
+
+        foreach ($value as $name => $attribute) {
+            if ($attribute === null) {
+                continue;
+            }
+
+            if (! self::isMap($attribute)) {
+                $warnings[] = sprintf('The attribute "%s" of %s is ignored: an attribute is an object (its schema).', $name, $patch->origin);
+                unset($value[$name]);
+            } elseif (! array_key_exists($name, $current) && ! array_key_exists('type', $attribute)) {
+                $warnings[] = sprintf(
+                    'The attribute "%s" of %s is ignored: the block has no such attribute, and a new one needs a "type", since WordPress validates every attribute against it.',
+                    $name,
+                    $patch->origin,
+                );
+                unset($value[$name]);
+            }
+        }
+
+        return $value;
+    }
+
+    /**
+     * The items of a `variations` or `styles` patch WordPress can use, or null when the patch is not a list at all.
+     *
+     * @param  list<string>  $warnings
+     * @return list<array<array-key, mixed>>|null
+     */
+    private function namedItems(string $key, mixed $value, MetadataPatch $patch, array &$warnings): ?array
+    {
+        if (! self::isList($value)) {
+            $warnings[] = sprintf(
+                'The key "%s" of %s is ignored: an override gives it as a list of objects, each with a "name".',
+                $key,
+                $patch->origin,
+            );
+
+            return null;
+        }
+
+        $items = [];
+
+        foreach ($value as $position => $item) {
+            if (! is_array($item) || ! is_string($item['name'] ?? null) || $item['name'] === '') {
+                $warnings[] = sprintf(
+                    'Item %d of "%s" in %s is ignored: it has no "name", so it cannot be merged with, nor remove, an item of the block.',
+                    $position,
+                    $key,
+                    $patch->origin,
+                );
+
+                continue;
+            }
+
+            $items[] = $item;
+        }
+
+        return $items;
+    }
+
+    /**
+     * Rules 1, 2 and 4: an object over an object merges, anything else replaces, and so does a value.
+     *
+     * @param  list<int|string>  $path
+     */
+    private static function mergeValue(mixed $current, mixed $patch, array $path): mixed
+    {
+        if (! self::isMap($patch) || self::isValue($path)) {
             return $patch;
         }
 
@@ -81,26 +238,25 @@ final class MetadataMerger
                 continue;
             }
 
-            $result[$key] = self::mergeValue($result[$key] ?? null, $value);
+            $result[$key] = self::mergeValue($result[$key] ?? null, $value, [...$path, $key]);
         }
 
         return $result;
     }
 
     /**
-     * Rules 3 and 4: the items of a `variations` or `styles` list, merged by name.
+     * Rules 3 and 4: the items of a `variations` or `styles` list, merged by name. Every item has a name.
      *
      * @param  list<mixed>  $current
-     * @param  list<mixed>  $patch
+     * @param  list<array<array-key, mixed>>  $items
      * @return list<mixed>
      */
-    private static function mergeNamedList(array $current, array $patch): array
+    private static function mergeNamedList(array $current, array $items, string $key): array
     {
-        foreach ($patch as $item) {
-            $name = is_array($item) && isset($item['name']) && is_string($item['name']) ? $item['name'] : null;
-            $index = $name === null ? null : self::indexOf($current, $name);
+        foreach ($items as $item) {
+            $index = is_string($item['name'] ?? null) ? self::indexOf($current, $item['name']) : null;
 
-            if (is_array($item) && ($item['remove'] ?? false) === true) {
+            if (($item['remove'] ?? false) === true) {
                 if ($index !== null) {
                     unset($current[$index]);
                 }
@@ -108,14 +264,12 @@ final class MetadataMerger
                 continue;
             }
 
-            if (is_array($item)) {
-                unset($item['remove']);
-            }
+            unset($item['remove']);
 
             if ($index === null) {
-                $current[] = self::mergeValue(null, $item);
+                $current[] = self::mergeValue(null, $item, [$key, '*']);
             } else {
-                $current[$index] = self::mergeValue($current[$index], $item);
+                $current[$index] = self::mergeValue($current[$index], $item, [$key, '*']);
             }
         }
 
@@ -134,6 +288,30 @@ final class MetadataMerger
         }
 
         return null;
+    }
+
+    /**
+     * @param  list<int|string>  $path
+     */
+    private static function isValue(array $path): bool
+    {
+        foreach (self::VALUES as $value) {
+            if (count($value) !== count($path)) {
+                continue;
+            }
+
+            foreach ($value as $position => $key) {
+                $segment = $path[$position] ?? null;
+
+                if ($segment === null || ($key !== '*' && $key !== (string) $segment)) {
+                    continue 2;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
     }
 
     /**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Pollora\HexaBlock\Core\Application\Metadata\MetadataOverrides;
 use Pollora\HexaBlock\Core\Application\Override\OverrideResolver;
 use Pollora\HexaBlock\Core\Application\View\ViewRendererRegistry;
+use Pollora\HexaBlock\Core\Domain\Contracts\DebugWarnings;
 use Pollora\HexaBlock\Core\Domain\Contracts\Files;
 use Pollora\HexaBlock\Core\Domain\Contracts\Hooks;
 use Pollora\HexaBlock\Core\Domain\Contracts\ThemeDirectories;
@@ -20,7 +21,7 @@ function metadata_fixture(string $path = ''): string
  * The overrides of the fixtures: a child and a parent theme, two registered directories, the real files of the disk.
  * The child theme is left out unless asked, so that a test sees the merge without its warning.
  */
-function metadata_overrides(bool $child = false, bool $broken = false): MetadataOverrides
+function metadata_overrides(bool $child = false, bool $broken = false, ?DebugWarnings $warnings = null): MetadataOverrides
 {
     $themes = new readonly class($child) implements ThemeDirectories
     {
@@ -60,7 +61,7 @@ function metadata_overrides(bool $child = false, bool $broken = false): Metadata
         $resolver->addDirectory(metadata_fixture('broken'), priority: 1);
     }
 
-    return new MetadataOverrides($resolver, new LocalMetadataFiles);
+    return new MetadataOverrides($resolver, new LocalMetadataFiles, warnings: $warnings);
 }
 
 /**
@@ -138,6 +139,89 @@ it('leaves metadata without a valid block name as it is', function (array $metad
     'not a block name' => [['name' => 'Card', 'file' => '/blocks/card/block.json']],
 ]);
 
-it('refuses to extend something that is not a block name', function (): void {
-    metadata_overrides()->extend('card');
-})->throws(InvalidOverridableBlockException::class);
+it('refuses to extend something that is not a block name', function (string $name): void {
+    metadata_overrides()->extend($name);
+})->with(['card', 'Acme/Card', "acme/card\n", 'acme/card/extra'])->throws(InvalidOverridableBlockException::class);
+
+it('extends every block name WordPress accepts, digits first included', function (string $name): void {
+    expect(metadata_overrides()->extend($name)->block)->toBe($name);
+})->with(['10up/card', 'acme/3d-model']);
+
+/**
+ * A spy of the debug warnings: what was reported, in order.
+ */
+function debug_warnings(): DebugWarnings
+{
+    return new class implements DebugWarnings
+    {
+        /** @var list<string> */
+        public array $messages = [];
+
+        public function warn(string $message): void
+        {
+            $this->messages[] = $message;
+        }
+    };
+}
+
+it('warns when code extends a block that is already registered, and not before', function (): void {
+    $warnings = debug_warnings();
+    $overrides = metadata_overrides(warnings: $warnings);
+
+    $overrides->extend('hexablock/merge-card')->defaults(['color' => 'noir']);
+    $overrides->merge(merge_card_fixture());
+    $overrides->extend('hexablock/merge-card')->supports(['html' => true]);
+    $overrides->extend('hexablock/other')->supports(['html' => true]);
+
+    expect($warnings->messages)->toHaveCount(1)
+        ->and($warnings->messages[0])->toContain("Blocks::extend('hexablock/merge-card')->supports()", 'already registered');
+});
+
+it('keeps the extensions handed out before the overrides are taken over: their calls reach the new overrides', function (): void {
+    $previous = metadata_overrides();
+    $card = $previous->extend('hexablock/merge-card');
+    $next = metadata_overrides();
+
+    $next->takeOver($previous);
+    $card->defaults(['color' => 'noir']);
+
+    expect($next->extend('hexablock/merge-card'))->toBe($card)
+        ->and($next->merge(merge_card_fixture())->metadata['attributes']['color']['default'])->toBe('noir');
+});
+
+it('applies the variations asked by the overrides to the list a variations file returns', function (): void {
+    $overrides = metadata_overrides();
+    $overrides->extend('hexablock/merge-card')->removeVariation('compact')->variations([['name' => 'wide', 'title' => 'Wide']]);
+    $overrides->merge([...merge_card_fixture(), 'variations' => 'file:./variations.php']);
+    $fromFile = [['name' => 'horizontal', 'title' => 'Horizontal'], ['name' => 'compact', 'title' => 'Compact']];
+
+    expect($overrides->variations('hexablock/merge-card', $fromFile))->toBe([['name' => 'horizontal', 'title' => 'Horizontal'], ['name' => 'wide', 'title' => 'Wide']])
+        ->and($overrides->variations('hexablock/other', $fromFile))->toBe($fromFile)
+        ->and($overrides->variations('hexablock/merge-card', 'not a list'))->toBe('not a list');
+});
+
+it('forgets the variations kept for a file once the block is merged again with a list', function (): void {
+    $overrides = metadata_overrides();
+    $overrides->extend('hexablock/merge-card')->removeVariation('compact');
+    $overrides->merge([...merge_card_fixture(), 'variations' => 'file:./variations.php']);
+    $overrides->merge(merge_card_fixture());
+    $fromFile = [['name' => 'compact', 'title' => 'Compact']];
+
+    expect($overrides->variations('hexablock/merge-card', $fromFile))->toBe($fromFile);
+});
+
+it('takes back overrides it was taken over by, without recording a call twice or forever', function (): void {
+    $first = metadata_overrides();
+    $card = $first->extend('hexablock/merge-card');
+    $second = metadata_overrides();
+
+    $second->takeOver($first);
+    $first->takeOver($second);
+    $card->defaults(['color' => 'noir']);
+    $second->extend('hexablock/merge-card')->supports(['html' => true]);
+
+    $metadata = $first->merge(merge_card_fixture())->metadata;
+
+    expect($metadata['attributes']['color']['default'])->toBe('noir')
+        ->and($metadata['supports']['html'])->toBeTrue();
+});
