@@ -13,6 +13,17 @@ function theme_json_fixture(string $path): string
 }
 
 /**
+ * Plays what WordPress does for a registration it accepts: block_type_metadata_settings, then register_block_type_args.
+ *
+ * @param  array<string, mixed>  $metadata
+ */
+function register_through(ThemeJsonDefaultsHooks $hooks, array $metadata, array $settings = []): void
+{
+    $settings = $hooks->collect($settings, $metadata);
+    $hooks->confirm($settings, $settings['name'] ?? $metadata['name'] ?? null);
+}
+
+/**
  * Stands for WP_Theme_JSON_Data: records what update_with() receives.
  */
 final class RecordingThemeJsonData
@@ -50,28 +61,63 @@ it('hooks into WordPress and out again', function (): void {
 
     $hooks->register();
 
-    expect(has_filter('block_type_metadata', [$hooks, 'collect']))->toBe(ThemeJsonDefaultsHooks::PRIORITY)
+    expect(has_filter('block_type_metadata_settings', [$hooks, 'collect']))->toBe(ThemeJsonDefaultsHooks::PRIORITY)
+        ->and(has_filter('register_block_type_args', [$hooks, 'confirm']))->toBe(ThemeJsonDefaultsHooks::PRIORITY)
         ->and(has_filter('wp_theme_json_data_default', [$hooks, 'inject']))->toBe(10);
 
     $hooks->unregister();
 
-    expect(has_filter('block_type_metadata', [$hooks, 'collect']))->toBeFalse()
+    expect(has_filter('block_type_metadata_settings', [$hooks, 'collect']))->toBeFalse()
+        ->and(has_filter('register_block_type_args', [$hooks, 'confirm']))->toBeFalse()
         ->and(has_filter('wp_theme_json_data_default', [$hooks, 'inject']))->toBeFalse();
 });
 
-it('records a block from its metadata and returns the metadata unchanged', function (): void {
+it('warns when it is turned on after init, when blocks may be registered already', function (): void {
+    Functions\when('did_action')->alias(fn (string $hook): int => $hook === 'init' ? 1 : 0);
+    Functions\expect('wp_trigger_error')->once()->with('', Mockery::on(fn (string $message): bool => str_contains($message, 'after init')), E_USER_WARNING);
+
+    (new ThemeJsonDefaultsHooks)->register();
+});
+
+it('records a block once WordPress accepts it, and returns what it receives unchanged', function (): void {
     $hooks = new ThemeJsonDefaultsHooks;
     $metadata = ['name' => 'hexablock/swatch', 'file' => theme_json_fixture('blocks/swatch/block.json'), 'title' => 'Swatch'];
+    $settings = ['name' => 'hexablock/swatch', 'title' => 'Swatch'];
 
-    expect($hooks->collect($metadata))->toBe($metadata)
+    expect($hooks->collect($settings, $metadata))->toBe($settings)
+        ->and($hooks->defaults->blocks())->toBe([])
+        ->and($hooks->confirm(['title' => 'Swatch'], 'hexablock/swatch'))->toBe(['title' => 'Swatch'])
         ->and($hooks->defaults->blocks())->toBe(['hexablock/swatch']);
+});
+
+it('ignores a registration WordPress refuses: the file of the block already registered stays', function (): void {
+    $hooks = new ThemeJsonDefaultsHooks;
+    register_through($hooks, ['name' => 'hexablock/swatch', 'file' => theme_json_fixture('blocks/swatch/block.json')]);
+
+    // A second register_block_type() of the same name from a folder without theme.json: WordPress refuses it before
+    // register_block_type_args, so confirm() never runs for it.
+    $hooks->collect(['name' => 'hexablock/swatch'], ['name' => 'hexablock/swatch', 'file' => theme_json_fixture('blocks/plain/block.json')]);
+
+    expect($hooks->defaults->blocks())->toBe(['hexablock/swatch'])
+        ->and($hooks->defaults->themeJson()[0]['styles']['blocks'])->toHaveKey('hexablock/swatch');
+});
+
+it('files the defaults under the name given to register_block_type(), which wins over the file', function (): void {
+    $hooks = new ThemeJsonDefaultsHooks;
+
+    register_through($hooks, ['name' => 'hexablock/swatch', 'file' => theme_json_fixture('blocks/swatch/block.json')], ['name' => 'acme/swatch']);
+    register_through($hooks, ['file' => theme_json_fixture('blocks/late/block.json')], ['name' => 'acme/late']);
+
+    expect($hooks->defaults->blocks())->toBe(['acme/swatch', 'acme/late']);
 });
 
 it('skips metadata it cannot use and the blocks of WordPress', function (mixed $metadata): void {
     $hooks = new ThemeJsonDefaultsHooks;
 
-    expect($hooks->collect($metadata))->toBe($metadata)
-        ->and($hooks->defaults->blocks())->toBe([]);
+    expect($hooks->collect(['title' => 'x'], $metadata))->toBe(['title' => 'x']);
+    $hooks->confirm([], is_array($metadata) ? ($metadata['name'] ?? null) : null);
+
+    expect($hooks->defaults->blocks())->toBe([]);
 })->with([
     'not an array' => ['metadata'],
     'no file (metadata collection without block.json)' => [['name' => 'hexablock/swatch', 'file' => null]],
@@ -82,7 +128,7 @@ it('skips metadata it cannot use and the blocks of WordPress', function (mixed $
 
 it('merges the defaults of the blocks into the default layer with update_with()', function (): void {
     $hooks = new ThemeJsonDefaultsHooks;
-    $hooks->collect(['name' => 'hexablock/late', 'file' => theme_json_fixture('blocks/late/block.json')]);
+    register_through($hooks, ['name' => 'hexablock/late', 'file' => theme_json_fixture('blocks/late/block.json')]);
     $data = new RecordingThemeJsonData;
 
     expect($hooks->inject($data))->toBe($data)
@@ -99,8 +145,8 @@ it('leaves the data alone when it has no update_with()', function (mixed $data):
 
 it('reports a broken file with wp_trigger_error(), which prints only in debug mode, and goes on', function (): void {
     $hooks = new ThemeJsonDefaultsHooks;
-    $hooks->collect(['name' => 'hexablock/broken', 'file' => theme_json_fixture('blocks/broken/block.json')]);
-    $hooks->collect(['name' => 'hexablock/late', 'file' => theme_json_fixture('blocks/late/block.json')]);
+    register_through($hooks, ['name' => 'hexablock/broken', 'file' => theme_json_fixture('blocks/broken/block.json')]);
+    register_through($hooks, ['name' => 'hexablock/late', 'file' => theme_json_fixture('blocks/late/block.json')]);
     $data = new RecordingThemeJsonData;
 
     Functions\expect('wp_trigger_error')->once()->with('', Mockery::on(

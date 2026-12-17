@@ -3,9 +3,7 @@
     "version": 3,
     "settings": {
         "color": {
-            "palette": [
-                { "slug": "swatch-blue", "color": "#1d4ed8", "name": "Swatch blue" }
-            ]
+            "custom": false
         }
     },
     "styles": {
@@ -15,6 +13,14 @@
         },
         "spacing": {
             "padding": "1rem"
+        },
+        "variations": {
+            "outline": {
+                "border": {
+                    "width": "3px",
+                    "style": "dashed"
+                }
+            }
         }
     }
 }

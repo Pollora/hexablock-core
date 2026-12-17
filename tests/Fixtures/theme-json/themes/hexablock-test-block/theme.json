@@ -3,13 +3,26 @@
     "version": 3,
     "settings": {
         "appearanceTools": true,
-        "layout": { "contentSize": "720px" }
+        "layout": {
+            "contentSize": "720px"
+        },
+        "blocks": {
+            "hexablock/swatch": {
+                "color": {
+                    "custom": true
+                }
+            }
+        }
     },
     "styles": {
         "blocks": {
             "hexablock/swatch": {
-                "color": { "background": "#dc2626" },
-                "spacing": { "padding": "3rem" }
+                "color": {
+                    "background": "#dc2626"
+                },
+                "spacing": {
+                    "padding": "3rem"
+                }
             }
         }
     }

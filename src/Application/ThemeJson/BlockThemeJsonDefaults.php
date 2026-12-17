@@ -31,9 +31,13 @@ final class BlockThemeJsonDefaults
     /** @var list<string> */
     private array $warnings = [];
 
+    /**
+     * @param  list<array{string, string}>  $presetPaths  the preset settings a block may not declare, as [group, key]
+     */
     public function __construct(
         private readonly Files $files,
         private readonly JsonFiles $json,
+        private readonly array $presetPaths = BlockThemeJson::PRESET_PATHS,
     ) {}
 
     /**
@@ -140,7 +144,7 @@ final class BlockThemeJsonDefaults
         $path = $this->paths[$block];
 
         try {
-            $defaults = BlockThemeJson::fromArray($block, $this->json->decode($path));
+            $defaults = BlockThemeJson::fromArray($block, $this->json->decode($path), $this->presetPaths);
         } catch (UnreadableJsonFileException|InvalidBlockThemeJsonException $exception) {
             $this->warnings[] = sprintf('%s The defaults of the block "%s" in %s are left out.', $exception->getMessage(), $block, $path);
 
@@ -153,6 +157,15 @@ final class BlockThemeJsonDefaults
                 $block,
                 $path,
                 implode('", "', $defaults->ignoredKeys),
+            );
+        }
+
+        if ($defaults->ignoredPresets !== []) {
+            $this->warnings[] = sprintf(
+                'The theme.json of the block "%s" (%s) may not define presets, which a theme could not replace; "%s" ignored. Use a preset of the theme with a fallback instead, such as var(--wp--preset--color--base, #fff).',
+                $block,
+                $path,
+                implode('", "', $defaults->ignoredPresets),
             );
         }
 

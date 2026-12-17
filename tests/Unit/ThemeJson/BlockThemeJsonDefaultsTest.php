@@ -161,3 +161,19 @@ it('warns about the keys of a block file that are not settings or styles', funct
     expect($documents[0])->not->toHaveKey('templateParts')
         ->and($defaults->pullWarnings())->toBe(['The theme.json of the block "hexablock/card" (/card/theme.json) may only hold "settings" and "styles"; "templateParts" ignored.']);
 });
+
+it('leaves the presets of a block out of the defaults and warns once', function (): void {
+    $defaults = theme_json_defaults(new InMemoryJsonFiles([
+        '/card/theme.json' => [
+            'version' => 3,
+            'settings' => ['color' => ['palette' => [['slug' => 'accent', 'color' => '#00f', 'name' => 'Accent']]]],
+            'styles' => ['color' => ['text' => '#000']],
+        ],
+    ]));
+    $defaults->add('hexablock/card', '/card/block.json');
+
+    expect($defaults->themeJson())->toBe([['version' => 3, 'styles' => ['blocks' => ['hexablock/card' => ['color' => ['text' => '#000']]]]]])
+        ->and($defaults->pullWarnings())->toBe(['The theme.json of the block "hexablock/card" (/card/theme.json) may not define presets, which a theme could not replace; "color.palette" ignored. Use a preset of the theme with a fallback instead, such as var(--wp--preset--color--base, #fff).'])
+        ->and($defaults->themeJson())->toHaveCount(1)
+        ->and($defaults->pullWarnings())->toBe([]);
+});

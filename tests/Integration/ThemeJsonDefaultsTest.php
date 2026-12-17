@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Pollora\HexaBlock\Core\Domain\ThemeJson\BlockThemeJson;
 use Pollora\HexaBlock\Core\Infrastructure\WordPress\ThemeJsonDefaultsHooks;
 
 /*
@@ -60,7 +61,14 @@ beforeEach(function (): void {
 
     $this->stylesheet = get_stylesheet();
     $this->hooks = new ThemeJsonDefaultsHooks;
-    $this->hooks->register();
+    // The suite runs after init, when register() warns in debug mode (see the test below): not what is tested here.
+    set_error_handler(static fn (): bool => true, E_USER_WARNING);
+
+    try {
+        $this->hooks->register();
+    } finally {
+        restore_error_handler();
+    }
     $this->registered = [];
 
     foreach (['swatch', 'plain'] as $block) {
@@ -86,14 +94,18 @@ it('puts the settings and styles of the block in the default layer, under its na
         'color' => ['background' => 'var(--wp--preset--color--swatch-blue, #1d4ed8)', 'text' => '#ffffff'],
         'spacing' => ['padding' => '1rem'],
     ])
-        ->and($core['settings']['blocks']['hexablock/swatch']['color']['palette'] ?? null)
-        ->toBe(['default' => [['slug' => 'swatch-blue', 'color' => '#1d4ed8', 'name' => 'Swatch blue']]])
+        ->and($core['settings']['blocks']['hexablock/swatch']['color']['custom'] ?? null)->toBeFalse()
         ->and($core['styles']['blocks'] ?? [])->not->toHaveKey('hexablock/plain');
 });
 
 it('gives the settings of the block to the editor controls', function (): void {
-    expect(wp_get_global_settings(['blocks', 'hexablock/swatch', 'color', 'palette', 'default']))
-        ->toBe([['slug' => 'swatch-blue', 'color' => '#1d4ed8', 'name' => 'Swatch blue']]);
+    expect(wp_get_global_settings(['blocks', 'hexablock/swatch', 'color', 'custom']))->toBeFalse();
+});
+
+it('lets the settings of a theme replace the settings of the block', function (): void {
+    use_test_theme('hexablock-test-block');
+
+    expect(wp_get_global_settings(['blocks', 'hexablock/swatch', 'color', 'custom']))->toBeTrue();
 });
 
 it('styles the block with its defaults when the theme sets nothing', function (): void {
@@ -173,4 +185,76 @@ it('leaves out a malformed theme.json without breaking the site, and warns in de
     } finally {
         restore_error_handler();
     }
+});
+
+it('keeps the defaults of a block when WordPress refuses a second registration of its name', function (): void {
+    add_filter('doing_it_wrong_trigger_error', '__return_false');
+
+    try {
+        // Same name, from a folder without theme.json: WordPress says "already registered" and keeps the first one.
+        expect(register_block_type(theme_json_fixtures('blocks/swatch-copy')))->toBeFalse();
+    } finally {
+        remove_filter('doing_it_wrong_trigger_error', '__return_false');
+    }
+
+    expect(site_block_css())->toContain(HEXABLOCK_SWATCH_DEFAULT);
+});
+
+it('files the defaults under the name given to register_block_type()', function (): void {
+    $this->registered[] = register_block_type(theme_json_fixtures('blocks/late'), ['name' => 'acme/late'])->name;
+
+    $blocks = WP_Theme_JSON_Resolver::get_merged_data()->get_raw_data()['styles']['blocks'] ?? [];
+
+    expect($blocks['acme/late'] ?? null)->toBe(['spacing' => ['margin' => ['top' => '7px']]])
+        ->and($blocks)->not->toHaveKey('hexablock/late');
+});
+
+it('keeps the style variations of a block registered before the data is read', function (): void {
+    register_block_style('hexablock/swatch', ['name' => 'outline', 'label' => 'Outline']);
+    WP_Theme_JSON_Resolver::clean_cached_data();
+    wp_clean_theme_json_cache();
+
+    try {
+        expect(WP_Theme_JSON_Resolver::get_merged_data()->get_raw_data()['styles']['blocks']['hexablock/swatch']['variations']['outline'] ?? null)
+            ->toBe(['border' => ['width' => '3px', 'style' => 'dashed']]);
+
+        // WordPress prints the CSS of a variation when a block that uses it renders.
+        $html = do_blocks('<!-- wp:hexablock/swatch {"className":"is-style-outline"} /-->');
+        $css = wp_styles()->get_data('block-style-variation-styles', 'after');
+
+        expect($html)->toContain('is-style-outline')
+            ->and(is_array($css) ? implode("\n", $css) : '')->toContain('border-width: 3px')->toContain('border-style: dashed');
+    } finally {
+        unregister_block_style('hexablock/swatch', 'outline');
+    }
+});
+
+it('leaves out every preset of the running WordPress', function (): void {
+    expect(ThemeJsonDefaultsHooks::presetPaths())->toContain(...array_column(WP_Theme_JSON::PRESETS_METADATA, 'path'));
+});
+
+it('knows every preset of the supported WordPress versions without reading them at runtime', function (): void {
+    // Checked against 6.8 to 7.2: a later version that adds a type is covered at runtime by presetPaths() (test above).
+    $known = version_compare((string) get_bloginfo('version'), '7.3', '<')
+        ? BlockThemeJson::PRESET_PATHS
+        : ThemeJsonDefaultsHooks::presetPaths();
+
+    expect($known)->toContain(...array_column(WP_Theme_JSON::PRESETS_METADATA, 'path'));
+});
+
+it('warns in debug mode only when it is turned on after init', function (): void {
+    $warnings = [];
+    set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+        $warnings[] = $message;
+
+        return true;
+    }, E_USER_WARNING);
+
+    try {
+        (new ThemeJsonDefaultsHooks)->register();
+    } finally {
+        restore_error_handler();
+    }
+
+    expect($warnings)->toHaveCount(WP_DEBUG ? 1 : 0);
 });

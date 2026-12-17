@@ -10,7 +10,7 @@ final class InvalidBlockThemeJsonException extends InvalidArgumentException
 {
     public static function blockName(string $name): self
     {
-        return new self(sprintf('"%s" is not a block name: expected namespace/name in lowercase, such as "hexablock/card".', $name));
+        return new self(sprintf('"%s" is not a block name: expected namespace/name in lowercase letters, digits and dashes, such as "hexablock/card".', $name));
     }
 
     public static function notAnObject(string $block): self
