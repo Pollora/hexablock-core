@@ -1,0 +1,4 @@
+{
+    "render": "file:../../../override/blocks/card/render.php",
+    "file": "/elsewhere/block.json"
+}
