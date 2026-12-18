@@ -414,27 +414,35 @@ it('keeps the version and the path of the file when a filter moves its URL to a 
 });
 
 it('adds a stylesheet to the block, in the iframed editor and on the site, with wp_enqueue_block_style()', function (): void {
-    with_asset_card(integration_assets('theme'), 'https://example.test/theme', function (): void {
-        $extra = ['handle' => 'acme-asset-card-extra', 'src' => 'https://example.test/extra.css', 'ver' => '1'];
+    // The site loads the styles of a block where it renders, as a block theme does: WordPress 6.8 does so for a classic
+    // theme, such as the one of the suite, only when asked, and otherwise enqueues the stylesheet on every page.
+    add_filter('should_load_separate_core_block_assets', '__return_true');
 
-        // A request of wp-admin: WordPress adds the stylesheet to enqueue_block_assets, which fills the iframe.
-        require_once ABSPATH.'wp-admin/includes/class-wp-screen.php';
-        require_once ABSPATH.'wp-admin/includes/screen.php';
-        $GLOBALS['current_screen'] = WP_Screen::get('post');
-        wp_enqueue_block_style('hexablock/asset-card', $extra);
-        $GLOBALS['current_screen'] = null;
+    try {
+        with_asset_card(integration_assets('theme'), 'https://example.test/theme', function (): void {
+            $extra = ['handle' => 'acme-asset-card-extra', 'src' => 'https://example.test/extra.css', 'ver' => '1'];
 
-        $editor = iframed_editor_styles();
+            // A request of wp-admin: WordPress adds the stylesheet to enqueue_block_assets, which fills the iframe.
+            require_once ABSPATH.'wp-admin/includes/class-wp-screen.php';
+            require_once ABSPATH.'wp-admin/includes/screen.php';
+            $GLOBALS['current_screen'] = WP_Screen::get('post');
+            wp_enqueue_block_style('hexablock/asset-card', $extra);
+            $GLOBALS['current_screen'] = null;
 
-        // A request of the site: WordPress enqueues the stylesheet where the block renders.
-        wp_enqueue_block_style('hexablock/asset-card', $extra);
-        $site = site_assets();
+            $editor = iframed_editor_styles();
 
-        expect($editor)->toContain('https://example.test/extra.css')
-            ->and($editor)->toContain('https://example.test/theme/hexablock/asset-card/style.css')
-            ->and($site['styles'])->toContain('https://example.test/extra.css')
-            ->and($site['styles'])->toContain('https://example.test/theme/hexablock/asset-card/style.css');
-    });
+            // A request of the site: WordPress enqueues the stylesheet where the block renders.
+            wp_enqueue_block_style('hexablock/asset-card', $extra);
+            $site = site_assets();
+
+            expect($editor)->toContain('https://example.test/extra.css')
+                ->and($editor)->toContain('https://example.test/theme/hexablock/asset-card/style.css')
+                ->and($site['styles'])->toContain('https://example.test/extra.css')
+                ->and($site['styles'])->toContain('https://example.test/theme/hexablock/asset-card/style.css');
+        });
+    } finally {
+        remove_filter('should_load_separate_core_block_assets', '__return_true');
+    }
 });
 
 it('sees a directory added to the resolver after the hooks were created with it', function (): void {
@@ -485,12 +493,17 @@ it('serves the override of a plugin installed through a symbolic link, from the 
 });
 
 it('serves the override of a theme that sits in a linked folder', function (string $target, ?string $directory): void {
-    $link = get_theme_root().'/hexablock-pr-linked';
+    // The themes folder WordPress serves, whatever theme folder the site of the suite registers for its own theme.
+    $root = WP_CONTENT_DIR.'/themes';
+    $link = $root.'/hexablock-pr-linked';
     $theme = static fn (): string => 'hexablock-pr-linked';
+    $themeRoot = static fn (): string => $root;
 
-    with_link(integration_assets($target), $link, function () use ($theme, $target, $directory): void {
+    with_link(integration_assets($target), $link, function () use ($theme, $themeRoot, $target, $directory): void {
         add_filter('pre_option_stylesheet', $theme);
         add_filter('pre_option_template', $theme);
+        add_filter('pre_option_stylesheet_root', $themeRoot);
+        add_filter('pre_option_template_root', $themeRoot);
 
         try {
             $url = get_stylesheet_directory_uri();
@@ -505,6 +518,8 @@ it('serves the override of a theme that sits in a linked folder', function (stri
         } finally {
             remove_filter('pre_option_stylesheet', $theme);
             remove_filter('pre_option_template', $theme);
+            remove_filter('pre_option_stylesheet_root', $themeRoot);
+            remove_filter('pre_option_template_root', $themeRoot);
         }
     });
 })->with([
