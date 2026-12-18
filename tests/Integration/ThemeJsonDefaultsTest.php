@@ -18,9 +18,35 @@ function theme_json_fixtures(string $path = ''): string
     return dirname(__DIR__).'/Fixtures/theme-json'.($path === '' ? '' : '/'.$path);
 }
 
-function use_test_theme(string $stylesheet): void
+/**
+ * Runs a theme of tests/Fixtures/theme-json/themes, or the theme of the site again with null. The site of the suite
+ * already chooses its theme through the pre_option filters (tests/Fixtures/integration/mu-plugins), which switch_theme()
+ * cannot override: the theme under test is chosen the same way, after them.
+ */
+function use_test_theme(?string $stylesheet): void
 {
-    switch_theme($stylesheet);
+    static $filters = [];
+
+    foreach ($filters as [$hook, $callback]) {
+        remove_filter($hook, $callback, PHP_INT_MAX);
+    }
+
+    $filters = [];
+
+    if ($stylesheet !== null) {
+        $name = static fn (): string => $stylesheet;
+        $root = static fn (): string => theme_json_fixtures('themes');
+
+        foreach (['stylesheet', 'template'] as $option) {
+            $filters[] = ['pre_option_'.$option, $name];
+            $filters[] = ['pre_option_'.$option.'_root', $root];
+        }
+
+        foreach ($filters as [$hook, $callback]) {
+            add_filter($hook, $callback, PHP_INT_MAX);
+        }
+    }
+
     WP_Theme_JSON_Resolver::clean_cached_data();
     wp_clean_theme_json_cache();
 }
@@ -59,7 +85,6 @@ beforeEach(function (): void {
         wp_clean_themes_cache();
     }
 
-    $this->stylesheet = get_stylesheet();
     $this->hooks = new ThemeJsonDefaultsHooks;
     // The suite runs after init, when register() warns in debug mode (see the test below): not what is tested here.
     set_error_handler(static fn (): bool => true, E_USER_WARNING);
@@ -84,7 +109,7 @@ afterEach(function (): void {
     }
 
     $this->hooks->unregister();
-    use_test_theme($this->stylesheet);
+    use_test_theme(null);
 });
 
 it('puts the settings and styles of the block in the default layer, under its name', function (): void {
