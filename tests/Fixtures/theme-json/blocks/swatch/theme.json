@@ -1,0 +1,26 @@
+{
+    "$schema": "https://schemas.wp.org/trunk/theme.json",
+    "version": 3,
+    "settings": {
+        "color": {
+            "custom": false
+        }
+    },
+    "styles": {
+        "color": {
+            "background": "var(--wp--preset--color--swatch-blue, #1d4ed8)",
+            "text": "#ffffff"
+        },
+        "spacing": {
+            "padding": "1rem"
+        },
+        "variations": {
+            "outline": {
+                "border": {
+                    "width": "3px",
+                    "style": "dashed"
+                }
+            }
+        }
+    }
+}

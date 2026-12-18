@@ -1,0 +1,8 @@
+{
+    "attributes": { "color": { "default": "rouge" } },
+    "variations": [
+        { "name": "compact", "remove": true },
+        { "name": "horizontal", "title": "Row" },
+        { "name": "wide", "title": "Wide" }
+    ]
+}
