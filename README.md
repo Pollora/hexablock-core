@@ -186,6 +186,87 @@ Limits:
 - A relative path in a partial file (`"style": "file:./style.css"`, and the other asset keys) is resolved by WordPress from the directory of the block, not from the directory of the partial. To change a stylesheet or a script, override the file itself.
 - PHP reads `{}` and `[]` alike: an empty object in a partial empties a list or a value, and changes nothing in an object.
 
+## Server-rendered blocks in the editor
+
+A block whose view renders on the server is edited with that same view: the editor asks the core `block-renderer` REST route for its HTML and makes the inner blocks editable where the view wrote `<InnerBlocks />`. No build step, and any engine works.
+
+```php
+use Pollora\HexaBlock\Core\Domain\Override\OverridableBlock;
+use Pollora\HexaBlock\Core\Infrastructure\Editor\BlockEditor;
+
+$editor = (new BlockEditor)->listen(); // or new BlockEditor($registry, $errors, resolver: $resolver)
+$card = new OverridableBlock('acme/card', __DIR__.'/blocks/card');
+
+register_block_type($card->directory, [
+    'render_callback' => $editor->renderCallback($card),
+]);
+```
+
+The render callback renders the view the block's override chain finds (see above: the active theme, the parent theme, the registered directories, then the block), on every render, on the page and in the editor's preview: a theme that overrides `render.php` changes both. The chain looks each view up once, then reads its cache. Pass `BlockEditor` the resolver you configured (`addDirectory()`...) with the same registry of engines.
+
+**A HexaBlock block declares no `render` in its `block.json`**: the engine finds its view. If one is declared anyway, the engine's callback wins, since WordPress merges the arguments of `register_block_type()` over what it reads from the metadata.
+
+```php
+<!-- blocks/card/render.php -->
+<section <?= get_block_wrapper_attributes(['class' => 'card']) ?>>
+    <h2><?= esc_html($attributes['title'] ?? '') ?></h2>
+    <InnerBlocks class="card__body" allowedBlocks="<?= esc_attr(wp_json_encode(['core/paragraph'])) ?>" />
+</section>
+```
+
+The block's editor script depends on the `hexablock-block-editor` handle and lets the runtime do the rest:
+
+```js
+registerBlockType(metadata.name, {
+    edit: window.hexablock.blocks.edit(metadata),
+    save: window.hexablock.blocks.save,
+});
+```
+
+### The view's root
+
+**A view has a single root element, which carries `get_block_wrapper_attributes()`.** On the page, that root is the block's element. In the editor, the runtime merges the props of `useBlockProps()` onto the same root instead of wrapping the view: classes once each, the view's inline style then the editor's (a value the editor changed wins), and its `ref` (which makes the block selectable). Other attributes the editor sets win over the view's: the root's `id` and `aria-label` become the editor's (`block-<clientId>`, "Block: Card"), which Gutenberg needs to find and announce the block, as for core blocks, whose anchor shows on the page only. Comments, blank text, and `style`, `link`, `meta`, `base`, `object`, `embed`, `noscript`, `template` and `script` elements beside the root do not count as a second root; the editor leaves out those it drops (see below), the others render beside the root.
+
+A view with several roots still works: in the editor, it is wrapped in an element that carries the block props, and its top elements no longer repeat the classes and inline style properties that element carries. With `WP_DEBUG`, the block says so.
+
+### `<InnerBlocks />`
+
+The first `<InnerBlocks />` tag gives way to a `div` that holds the inner blocks: on the page, their HTML; in the editor, the editable blocks. The tag is read by the server only, for both places, so the wrapper is the same:
+
+- every attribute of the tag goes to the `div`: `class`, `style`, `id`, `data-*`, `aria-*`, and anything else, such as all that `get_block_wrapper_attributes()` writes when the tag is the view's root (`<InnerBlocks <?= get_block_wrapper_attributes() ?> />`);
+- names are read as HTML reads them: case-insensitive; values double-quoted, single-quoted, unquoted, or absent (`hidden`); entities decoded; a quoted value may hold a `>`; the first of two attributes of the same name wins;
+- `className` is another name for `class`; without a class (or with an empty one), the class is `hexablock-inner-blocks`;
+- the options of Gutenberg's inner blocks never go to the HTML; the editor hands them to `useInnerBlocksProps`, JSON for arrays and objects, `true`/`false` as booleans: `allowedBlocks` (a list of names, or `true`), `defaultBlock` (an object with a `name`), `directInsert` (a boolean), `layout` (an object), `orientation` (`horizontal` or `vertical`), `prioritizedInserterBlocks` (a list of names), `renderAppender` (`false` only), `template` (a list of `[name, attributes, inner template]`), `templateInsertUpdatesSelection` (a boolean), `templateLock` (`false`, `all`, `insert` or `contentOnly`). A value of another form is left out, with a console warning under `WP_DEBUG`;
+- dashed names stay as they are (`x-data`, `x-on:click`, `hx-get`), on the `div` and on every element of the view; React's names are used for the few it writes otherwise (`class`, `for`, SVG's `stroke-width`...);
+- dropped on both sides: event handlers (`on*`), the names React reserves (`ref`, `key`, `children`, `dangerouslySetInnerHTML`, `is`), and names that are not valid attribute names (`@click`; write `x-on:click`).
+
+Further `<InnerBlocks />` tags are dropped: Gutenberg keeps one list of inner blocks per block. A tag inside an HTML comment, or inside a `script`, `style`, `textarea` or `title` element, is text and is left alone. The tag may be anywhere in the root, or the root itself. Inline styles, there and on every element of the view, are applied in the editor as the server wrote them: `data:` URLs and `!important` are kept. A `template` element renders empty in the editor: its content shows on the page neither, and only a script, which does not run in the editor, would use it.
+
+**The editor's preview leaves out what could run code in the editor**, where the page keeps the view's HTML as it is: `script`, `base`, `meta`, `object` and `embed` elements; event handlers (`on*`) and `srcdoc`; and in `href`, `src`, `action`, `formaction`, `xlink:href`, `poster` and `data`, a URL whose scheme is not `http`, `https`, `mailto` or `tel`, a relative URL, an anchor or a `data:image/…` (so `javascript:` goes). An SVG animation (`animate`, `set`, `animateMotion`, `animateTransform`, `discard`) that targets `href`, `xlink:href` or an event handler goes too, and its `to`, `from`, `by` and `values` follow the rule of URLs. Nothing of the view is set as HTML in the editor: the text of a `style`, in HTML or in SVG, stays text.
+
+In the preview, the server signs the marker it writes in place of `<InnerBlocks />` with a token drawn for that render, which a comment opening the preview repeats; the editor takes only that marker, once. Any other `<innerblocks` of the preview, even in a comment, an SVG `style` or a malformed tag, is written as text: a view that prints untrusted HTML cannot hand the editor inner blocks of its choosing.
+
+The editor reads the preview as a browser reads a page body, and so rewrites HTML a browser rewrites: an element written directly inside a `table` (the tag among `tr`s) is moved out of it, a `tr` or `td` outside a table loses its tag, and an end tag left out is implied (`<p>` closes before a `div`). Write the tag in a cell (`<td><InnerBlocks /></td>`), and write a view a browser reads as written.
+
+### The preview
+
+Only the block the editor asks for renders as a preview: its view gets `$isPreview = true`. A block rendered inside its view (`do_blocks()`, `the_content`), even one of the same name, renders as on the page, with its inner blocks in place of its tag; if it fails, it renders as it would on the page, without failing the preview.
+
+The preview renders with the block's post: the `postId` of its context (each post of a query loop), else the post being edited; a template of the site editor or a widget area has no such post. WordPress renders the preview with a post only for a user who may edit it: when it refuses the post of the context (an author previewing a query loop that lists another author's post), the editor asks again with the post being edited. The rest of the context the editor gives the block (`queryId`, `query`, a parent block's values) reaches the view in `$block->context`, for the keys its `usesContext` lists that at least one registered block provides (`providesContext`: `core/query` provides `queryId` and `query`), and only for a block the engine renders (its render callback comes from `renderCallback()`): a core or third-party block previewed through the same route gets none of it. A key no block provides, such as `commentId`, which a comment template sets while it renders, never comes from the editor; `postId` and `postType` come from the post of the request only.
+
+**That context comes from the browser: do not trust it.** Any logged-in user who may edit a post can send any value for those keys. A view that loads data from an ID of its context (`commentId`, a parent's post ID...) checks that the current user may read it (`current_user_can('read_post', $id)`, the comment's status...), as WordPress's own blocks should.
+
+**A view that throws never takes the page down.** The error goes to the error reporter (the PHP error log by default; pass your own `ErrorReporter` to `BlockEditor`), and the block renders as nothing on the page. With `WP_DEBUG`, a warning stands in its place (`<div class="hexablock-render-error" role="alert">`). In the editor, the block shows an error message; only `WP_DEBUG` adds what the error was.
+
+**Limits.** For the post of the context that WordPress refuses, the editor shows the block with the post being edited, not with the post the page shows. On the page, WordPress's own post template gives the blocks inside it `postId` and `postType` only: a block that reads `queryId` there gets it in the editor, not on the page.
+
+## Dynamic, hybrid and static blocks
+
+Overrides are made for server-rendered blocks. The blocks of the HexaBlock catalog are **dynamic** (`save` returns `null`) or **hybrid** (`save` returns `<InnerBlocks.Content />` alone and the wrapper is rendered in PHP), so their markup can change at any time without invalidating saved posts. **Static** blocks, whose markup is stored in `post_content`, are supported for third-party and project blocks, behind safeguards: changing what they save goes through deprecations, and a view override does not apply to them.
+
+- [ADR 0001: dynamic, hybrid and static blocks](docs/adr/0001-dynamic-hybrid-and-static-blocks.md): the policy, its rules (R1 to R7) and why.
+- [block.json conventions](docs/block-json-conventions.md): how a block declares its mode.
+
 ## Architecture
 
 Hexagonal, like the other Pollora core packages:
