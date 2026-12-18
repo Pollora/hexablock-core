@@ -266,6 +266,79 @@ wp_enqueue_block_style('hexablock/card', [
 ]);
 ```
 
+## Styling a block from theme.json
+
+theme.json is the lightest way to adapt a block: a theme changes its colors, spacing or typography without writing CSS, and keeps receiving the updates of the block.
+
+### The defaults of a block
+
+A block ships its default settings and styles in a `theme.json` next to its `block.json`. The file holds only the `settings` and `styles` of **this** block, without its name, and a `version`, which WordPress requires:
+
+```json
+{
+    "$schema": "https://schemas.wp.org/trunk/theme.json",
+    "version": 3,
+    "settings": {
+        "color": { "custom": false }
+    },
+    "styles": {
+        "color": { "background": "var(--wp--preset--color--base, #fff)" },
+        "spacing": { "padding": "1rem" }
+    }
+}
+```
+
+The engine files them under the name of the block (`settings.blocks["hexablock/card"]`, `styles.blocks["hexablock/card"]`) and puts them in the lowest layer of WordPress's theme.json data, the `default` one (filter `wp_theme_json_data_default`). Turn it on once, before the blocks register (before `init`):
+
+```php
+use Pollora\HexaBlock\Core\Infrastructure\WordPress\ThemeJsonDefaultsHooks;
+
+(new ThemeJsonDefaultsHooks)->register();
+```
+
+- **No presets.** The file may not define presets: the paths of `WP_Theme_JSON::PRESETS_METADATA` (`color.palette`, `color.gradients`, `color.duotone`, `typography.fontSizes`, `typography.fontFamilies`, `typography.textShadowPresets`, `spacing.spacingSizes`, `shadow.presets`, `dimensions.aspectRatios`, `dimensions.dimensionSizes`, `border.radiusSizes`, and any type a later WordPress adds), plus `spacing.spacingScale`. They are left out, with a warning when `WP_DEBUG` is on. WordPress treats the presets of the `default` layer as its own, so a theme could not replace them as it replaces styles: for most types, a theme preset with the same slug is dropped while a `default*` setting (such as `defaultPalette`) is on, and the editor lists the default and the theme sets apart. Read the theme's presets with a fallback instead (see below).
+- A block without a `theme.json` is left untouched; the blocks of WordPress (`core/*`) are never looked at. Any other block with a `theme.json` next to its `block.json` is read, whether it comes from the catalog or from another plugin.
+- A file that cannot be read, is not valid JSON, has no `version` or whose `settings` or `styles` are not objects is left out: the site keeps working, and a warning says why when `WP_DEBUG` is on. Other top-level keys (`customTemplates`, `patterns`...) are ignored, with a warning too.
+- The block is found when WordPress registers it from its `block.json`, under its final name (a `name` given to `register_block_type()` wins over the file's). A registration WordPress refuses (a name already registered) changes nothing. A block registered from a metadata collection (`wp_register_block_types_from_metadata_collection()`) whose `block.json` is not deployed has no file and is not found. Blocks registered before `register()` are not found either; in debug mode, calling it after `init` warns.
+- WordPress caches its theme.json data for the request, and builds it again when a block registers after it was built, so a block registered late still gets its styles. On WordPress 6.8 to 7.1, settings already read through `wp_get_global_settings()` before that block registered stay cached for the request: register blocks on `init`, as usual, before anything reads the settings. Each file is read once per request.
+
+### How a theme overrides them
+
+WordPress merges the layers in this order, the last one winning: `default` (the blocks' defaults, through the engine) < `blocks` < `theme` (the theme's `theme.json`) < `custom` (the Styles panel of the site editor). The merged values give a single CSS rule per block, so the theme wins without a specificity fight, and what it leaves out keeps the block's default.
+
+- **A block theme or a classic theme with a `theme.json`** sets the same keys under the name of the block:
+
+  ```json
+  {
+      "version": 3,
+      "settings": { "blocks": { "hexablock/card": { "color": { "custom": true } } } },
+      "styles": {
+          "blocks": {
+              "hexablock/card": { "color": { "background": "#dc2626" }, "spacing": { "padding": "3rem" } }
+          }
+      }
+  }
+  ```
+
+- **A classic theme without `theme.json`** sets its layer from PHP, with the same keys:
+
+  ```php
+  add_filter('wp_theme_json_data_theme', fn (WP_Theme_JSON_Data $data) => $data->update_with([
+      'version' => 3,
+      'styles' => ['blocks' => ['hexablock/card' => ['color' => ['background' => '#dc2626']]]],
+  ]));
+  ```
+
+  On the site, this works on every supported WordPress. In the editor, WordPress 6.8 and 6.9 send the styles of the blocks only to themes that have a `theme.json`: there, a classic theme without one sees the defaults and its overrides on the site only. WordPress 7.0 and later send them to every theme.
+
+The site prints these styles with the other global styles; the editor receives them in its settings, in the iframe included. The other settings of the block (such as `color.custom`) are replaced the same way, key by key, by the ones the theme gives that block.
+
+The stylesheet of a block should read its values from presets with a fallback, `var(--wp--preset--color--base, #fff)`, so that it follows a theme with a theme.json and still looks right in a classic theme without one.
+
+### Style variations
+
+A style variation is another way to override a block: a named look (`is-style-outline`) the editor offers as a choice. It is declared by the block (`styles` in `block.json`) or by a theme or plugin (`register_block_style()`), and styled under the variations of the block, in the block's own `theme.json` (`styles.variations.outline`) as in a theme's (`styles.blocks["hexablock/card"].variations.outline`). WordPress keeps a variation in its theme.json data only when the style is registered when that data is built: register styles before anything reads it (on `init`, as usual). WordPress prints the CSS of a variation when a block that uses it renders. A theme can also ship variations for several blocks at once (`styles/*.json` files with `blockTypes`, WordPress 6.6+).
+
 ## Server-rendered blocks in the editor
 
 A block whose view renders on the server is edited with that same view: the editor asks the core `block-renderer` REST route for its HTML and makes the inner blocks editable where the view wrote `<InnerBlocks />`. No build step, and any engine works.
