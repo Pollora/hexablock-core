@@ -23,7 +23,7 @@ final readonly class OverridableBlock
         public string $name,
         string $directory,
     ) {
-        if (preg_match('~^[a-z][a-z0-9-]*/[a-z][a-z0-9-]*\z~', $name) !== 1) {
+        if (preg_match('~^[a-z0-9-]+/[a-z0-9-]+\z~', $name) !== 1) {
             throw InvalidOverridableBlockException::name($name);
         }
 

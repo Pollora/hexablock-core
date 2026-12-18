@@ -1,0 +1,5 @@
+{
+    "name": "acme/other",
+    "supports": { "align": ["wide"] },
+    "variations": [{ "name": "compact", "remove": true }]
+}

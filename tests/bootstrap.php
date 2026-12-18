@@ -13,6 +13,16 @@ declare(strict_types=1);
  */
 require_once dirname(__DIR__).'/vendor/autoload.php';
 
+if (! class_exists('WP_Block_Type')) {
+    /**
+     * The block type of WordPress, as far as the unit tests need it: its name.
+     */
+    class WP_Block_Type
+    {
+        public function __construct(public string $name) {}
+    }
+}
+
 if (! class_exists('WP_REST_Request')) {
     /** Double of WordPress' REST request: its route and its parameters are all the editor preview reads. */
     final class WP_REST_Request

@@ -39,6 +39,10 @@ if ($wordpressPath === '' || ! is_file($wordpressPath.'/wp-load.php')) {
 defined('WP_USE_THEMES') || define('WP_USE_THEMES', false);
 defined('DISABLE_WP_CRON') || define('DISABLE_WP_CRON', true);
 
+// The site under test: the must-use plugins of the fixtures activate a classic theme and register a block, the way a
+// real site would, so that a test sees what WordPress built while it loaded (tests/Fixtures/integration).
+defined('WPMU_PLUGIN_DIR') || define('WPMU_PLUGIN_DIR', dirname(__DIR__).'/Fixtures/integration/mu-plugins');
+
 require_once $wordpressPath.'/wp-load.php';
 
 unset($autoload, $wordpressPath);

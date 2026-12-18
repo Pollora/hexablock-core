@@ -11,6 +11,8 @@ it('drops the hexablock namespace from the override path, and keeps any other', 
     ['hexablock/card', 'card'],
     ['acme/card', 'acme/card'],
     ['hexablock-pro/hero-banner', 'hexablock-pro/hero-banner'],
+    'a namespace that starts with a digit, as WordPress allows' => ['10up/card', '10up/card'],
+    'a name that starts with a digit' => ['acme/3d-model', 'acme/3d-model'],
 ]);
 
 it('trims the trailing separator of its directory', function (): void {
