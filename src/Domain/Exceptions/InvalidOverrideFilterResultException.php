@@ -17,4 +17,14 @@ final class InvalidOverrideFilterResultException extends UnexpectedValueExceptio
             $block,
         ));
     }
+
+    public static function url(string $filter, string $block, mixed $value): self
+    {
+        return new self(sprintf(
+            'A callback of "%s" returned %s for the block "%s": return a URL, or null to keep the file of the block.',
+            $filter,
+            get_debug_type($value),
+            $block,
+        ));
+    }
 }

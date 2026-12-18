@@ -13,6 +13,15 @@ declare(strict_types=1);
  */
 require_once dirname(__DIR__).'/vendor/autoload.php';
 
+// The directories of a Bedrock site (tests/Fixtures/assets/bedrock): WordPress in web/wp, the content directory moved
+// to web/app. WordPressAssetUrls reads them as WordPress defines them.
+$bedrock = __DIR__.'/Fixtures/assets/bedrock/web';
+define('ABSPATH', $bedrock.'/wp/');
+define('WP_CONTENT_DIR', $bedrock.'/app');
+define('WP_PLUGIN_DIR', $bedrock.'/app/plugins');
+define('WPMU_PLUGIN_DIR', $bedrock.'/app/mu-plugins');
+unset($bedrock);
+
 if (! class_exists('WP_Block_Type')) {
     /**
      * The block type of WordPress, as far as the unit tests need it: its name.
