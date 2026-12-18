@@ -1,6 +1,6 @@
 # ADR 0001: dynamic, hybrid and static blocks
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-15
 - **Issue:** [#23](https://github.com/Pollora/hexablock-core/issues/23), epic [#16](https://github.com/Pollora/hexablock-core/issues/16)
 
