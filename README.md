@@ -104,6 +104,13 @@ The theme folder is configurable (`OverrideResolverFactory::create(themeDirector
 echo $resolver->report($card)->toText(); // or ->toArray()
 ```
 
+## Dynamic, hybrid and static blocks
+
+Overrides are made for server-rendered blocks. The blocks of the HexaBlock catalog are **dynamic** (`save` returns `null`) or **hybrid** (`save` returns `<InnerBlocks.Content />` alone and the wrapper is rendered in PHP), so their markup can change at any time without invalidating saved posts. **Static** blocks, whose markup is stored in `post_content`, are supported for third-party and project blocks, behind safeguards: changing what they save goes through deprecations, and a view override does not apply to them.
+
+- [ADR 0001: dynamic, hybrid and static blocks](docs/adr/0001-dynamic-hybrid-and-static-blocks.md): the policy, its rules (R1 to R7) and why.
+- [block.json conventions](docs/block-json-conventions.md): how a block declares its mode.
+
 ## Architecture
 
 Hexagonal, like the other Pollora core packages:
