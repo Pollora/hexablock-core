@@ -31,31 +31,6 @@ if (! class_exists('WP_Hook')) {
     }
 }
 
-if (! class_exists('WP_Block_Type_Registry')) {
-    final class WP_Block_Type_Registry
-    {
-        private static ?self $instance = null;
-
-        /** @var array<string, string> name => what register_block_type() received */
-        public array $registered = [];
-
-        public static function get_instance(): self
-        {
-            return self::$instance ??= new self;
-        }
-
-        public static function reset(): void
-        {
-            self::$instance = null;
-        }
-
-        public function is_registered(string $name): bool
-        {
-            return isset($this->registered[$name]);
-        }
-    }
-}
-
 function wp_hook(string $name): WP_Hook
 {
     $GLOBALS['wp_filter'] ??= [];
@@ -110,7 +85,7 @@ function fire_hook(string $name): void
 function wire_election_hooks(): ArrayObject
 {
     unset($GLOBALS['wp_filter'], $GLOBALS['pollora_hexablock_election_v1']);
-    WP_Block_Type_Registry::reset();
+    WP_Block_Type_Registry::get_instance()->reset();
     $registered = new ArrayObject;
 
     Filters\expectAdded('pollora/hexablock/candidates')->zeroOrMoreTimes()->whenHappen(
