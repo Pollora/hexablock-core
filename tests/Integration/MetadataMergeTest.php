@@ -39,6 +39,10 @@ function with_clean_blocks(Closure $test): void
 /**
  * Registers the fixture block with a parent theme and a plugin directory that override its block.json, and the code
  * extension the callback asks for, as a plugin would: before the block is registered. Everything is undone afterwards.
+ *
+ * Unlike a catalog block (ADR 0001, R2), the fixture's block.json keeps "render": the merge tests register and render
+ * the block with WordPress alone (block-renderer route, render_block()), without the engine's render callback, and check
+ * that a partial block.json cannot replace its render.
  */
 function with_merged_card(Closure $test, ?Closure $extend = null): void
 {
