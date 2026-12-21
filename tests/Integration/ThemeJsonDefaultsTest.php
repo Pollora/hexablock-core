@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Pollora\HexaBlock\Core\Domain\ThemeJson\BlockThemeJson;
 use Pollora\HexaBlock\Core\Infrastructure\WordPress\ThemeJsonDefaultsHooks;
+use Pollora\HexaBlock\Core\Infrastructure\WordPress\WordPressThemeJsonSchema;
 
 /*
  * The theme.json contract against a real WordPress: the defaults of a block land in the default layer, a theme's
@@ -275,11 +276,198 @@ it('warns in debug mode only when it is turned on after init', function (): void
         return true;
     }, E_USER_WARNING);
 
+    $hooks = new ThemeJsonDefaultsHooks;
+
     try {
-        (new ThemeJsonDefaultsHooks)->register();
+        $hooks->register();
+    } finally {
+        restore_error_handler();
+        $hooks->unregister(); // hooked for this test only
+    }
+
+    expect($warnings)->toHaveCount(WP_DEBUG ? 1 : 0);
+});
+
+/**
+ * Loads WordPress in a new process, with a plugin that turns the defaults on from the hook given (early/mu-plugins).
+ *
+ * @return array{warnings: list<string>, styles: mixed}
+ */
+function load_site_with_defaults_on(string $hook): array
+{
+    $process = proc_open([PHP_BINARY, theme_json_fixtures('early/load-site.php'), $hook], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    expect($process)->not->toBeFalse();
+    $output = stream_get_contents($pipes[1]);
+    $errors = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($process);
+    $lines = explode("\n", trim((string) $output));
+    $result = json_decode((string) end($lines), true);
+
+    expect($result)->toBeArray("The site did not load: {$output}{$errors}");
+
+    return $result;
+}
+
+it('does not warn when a plugin turns it on from an init callback that runs before its blocks, and finds them', function (): void {
+    $site = load_site_with_defaults_on('init');
+
+    expect($site['warnings'])->toBe([])
+        ->and($site['styles']['color']['background'] ?? null)->toBe('var(--wp--preset--color--swatch-blue, #1d4ed8)');
+});
+
+it('still warns, in debug mode only, when a plugin turns it on after init', function (): void {
+    $site = load_site_with_defaults_on('wp_loaded');
+
+    expect($site['warnings'])->toHaveCount(WP_DEBUG ? 1 : 0)
+        ->and($site['styles'])->toBeNull();
+
+    if (WP_DEBUG) {
+        expect($site['warnings'][0])->toContain('ThemeJsonDefaultsHooks::register()', 'after init');
+    }
+});
+
+it('does not give a block registered by name the theme.json of a registration WordPress refused', function (): void {
+    add_filter('doing_it_wrong_trigger_error', '__return_false');
+
+    try {
+        // Same name as hexablock/swatch, from a folder whose theme.json sets another background: refused.
+        expect(register_block_type(theme_json_fixtures('blocks/swatch-other')))->toBeFalse();
+    } finally {
+        remove_filter('doing_it_wrong_trigger_error', '__return_false');
+    }
+
+    // The block registered again by name, without a block.json: the file of the refused registration is not taken.
+    // The theme.json recorded for the block before it was unregistered stays (a limit, see the README): WordPress
+    // fires no action when a block is unregistered.
+    unregister_block_type('hexablock/swatch');
+    expect(register_block_type('hexablock/swatch', ['title' => 'By name']))->toBeInstanceOf(WP_Block_Type::class);
+
+    expect(site_block_css())->toContain(HEXABLOCK_SWATCH_DEFAULT)->not->toContain('#abcdef');
+});
+
+it('reports in debug mode only what WordPress leaves out of a block theme.json, and merges what it keeps', function (): void {
+    $warnings = [];
+    set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+        $warnings[] = $message;
+
+        return true;
+    }, E_USER_WARNING);
+
+    try {
+        $this->registered[] = register_block_type(theme_json_fixtures('blocks/malformed'))->name;
+        $raw = WP_Theme_JSON_Resolver::get_merged_data()->get_raw_data();
+        $css = site_block_css();
+        $first = count($warnings);
+
+        // WordPress builds its data again from scratch, the defaults of the block included: the file is not checked again.
+        WP_Theme_JSON_Resolver::clean_cached_data();
+        wp_clean_theme_json_cache();
+        $again = WP_Theme_JSON_Resolver::get_merged_data()->get_raw_data();
     } finally {
         restore_error_handler();
     }
 
-    expect($warnings)->toHaveCount(WP_DEBUG ? 1 : 0);
+    expect($raw['styles']['blocks']['hexablock/malformed'] ?? null)->toBe(['color' => ['text' => '#123456']])
+        ->and($raw['settings']['blocks']['hexablock/malformed'] ?? null)->toBe(['spacing' => ['padding' => true]])
+        ->and($css)->toContain('color: #123456')
+        ->and($again['styles']['blocks']['hexablock/malformed'] ?? null)->toBe(['color' => ['text' => '#123456']])
+        ->and($first)->toBe(WP_DEBUG ? 1 : 0)
+        ->and($warnings)->toHaveCount(WP_DEBUG ? 1 : 0, implode("\n", $warnings));
+
+    if (WP_DEBUG) {
+        expect($warnings[0])->toContain(
+            'hexablock/malformed',
+            'malformed/theme.json',
+            '"settings.color", "settings.spacing.nope", "styles.color.nope", "styles.elements.nope", "styles.blocks"',
+        );
+    }
+});
+
+it('reports, of each shape a block theme.json may take, only what WordPress leaves out', function (array $settings, array $styles, array $leftOut): void {
+    register_block_type('hexablock/shape', ['title' => 'Shape']);
+    register_block_style('hexablock/shape', ['name' => 'outline', 'label' => 'Outline']);
+
+    try {
+        expect((new WordPressThemeJsonSchema)->leftOut('hexablock/shape', 3, $settings, $styles))->toBe($leftOut);
+    } finally {
+        unregister_block_style('hexablock/shape', 'outline');
+        unregister_block_type('hexablock/shape');
+    }
+})->with([
+    // Left out by WordPress: reported.
+    'a group that is not an object' => [['color' => 'red'], [], ['settings.color']],
+    'an unknown setting' => [['nope' => ['a' => true]], [], ['settings.nope']],
+    'an unknown key in a group' => [['color' => ['nope' => true, 'custom' => false]], [], ['settings.color.nope']],
+    'the only key of a group, unknown: the key, not the group WordPress removes once empty' => [['color' => ['nope' => true]], [], ['settings.color.nope']],
+    'an unknown key deep in a group' => [[], ['spacing' => ['padding' => ['top' => '1rem']], 'elements' => ['link' => [':nope' => ['color' => ['text' => '#f00']]]]], ['styles.elements.link.:nope']],
+    'settings of other blocks inside the block' => [['blocks' => ['core/paragraph' => ['color' => ['custom' => false]]]], [], ['settings.blocks']],
+    'a style group that is not an object' => [[], ['color' => 'red'], ['styles.color']],
+    'an unknown style' => [[], ['nope' => ['a' => 'b']], ['styles.nope']],
+    'an unknown property' => [[], ['color' => ['nope' => 'b', 'text' => '#000']], ['styles.color.nope']],
+    'elements that are not an object' => [[], ['elements' => 'x'], ['styles.elements']],
+    'an unknown element' => [[], ['elements' => ['nope' => ['color' => ['text' => '#f00']], 'link' => ['color' => ['text' => '#f00']]]], ['styles.elements.nope']],
+    'styles of other blocks inside the block' => [[], ['blocks' => ['core/paragraph' => ['color' => ['text' => '#f00']]]], ['styles.blocks']],
+    'variations that are not an object' => [[], ['variations' => 'x'], ['styles.variations']],
+    'an unknown property in a registered variation' => [[], ['variations' => ['outline' => ['nope' => 'x', 'color' => ['text' => '#000']]]], ['styles.variations.outline.nope']],
+    // Kept by WordPress as they are, whatever their shape: not reported (a limit, see the README).
+    'a list where an object is expected' => [['color' => ['red']], ['color' => ['red']], []],
+    'a value of another type' => [['color' => ['custom' => 'yes']], ['color' => ['background' => 12], 'spacing' => ['padding' => ['top' => ['1rem']]]], []],
+    'a list where a value is expected' => [[], ['spacing' => ['padding' => ['1rem']]], []],
+    // Accepted, or not the file's fault: not reported.
+    'custom properties, as deep as wanted' => [['custom' => ['a' => ['b' => 1]]], [], []],
+    'appearanceTools, which WordPress replaces with the settings it stands for' => [['appearanceTools' => true], [], []],
+    'a variation whose style is not registered yet' => [[], ['variations' => ['later' => ['color' => ['text' => '#000']]]], []],
+    'valid elements, pseudo-classes and variations' => [[], ['elements' => ['link' => ['color' => ['text' => 'red'], ':hover' => ['color' => ['text' => 'blue']]], 'h1' => ['typography' => ['fontSize' => '2rem']]], 'variations' => ['outline' => ['border' => ['width' => '3px']]]], []],
+]);
+
+it('reports nothing for a block that is not registered, whose settings WordPress files nowhere', function (): void {
+    expect((new WordPressThemeJsonSchema)->leftOut('hexablock/unregistered', 3, ['nope' => true], ['nope' => 'x']))->toBe([]);
+});
+
+it('reports nothing for a setting renamed by the migration of an older schema', function (): void {
+    register_block_type('hexablock/shape', ['title' => 'Shape']);
+
+    try {
+        // Version 1 names it customRadius; WordPress migrates it to border.radius.
+        expect((new WordPressThemeJsonSchema)->leftOut('hexablock/shape', 1, ['border' => ['customRadius' => true]], []))->toBe([]);
+    } finally {
+        unregister_block_type('hexablock/shape');
+    }
+});
+
+it('knows the style variations a block declares in its block.json, as WordPress does', function (): void {
+    $warnings = [];
+    set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+        $warnings[] = $message;
+
+        return true;
+    }, E_USER_WARNING);
+
+    try {
+        // block.json: "styles": [{"name": "outline"}]; theme.json: styles.variations.outline with an unknown key.
+        $this->registered[] = register_block_type(theme_json_fixtures('blocks/styled'))->name;
+        $raw = WP_Theme_JSON_Resolver::get_merged_data()->get_raw_data();
+    } finally {
+        restore_error_handler();
+    }
+
+    expect($raw['styles']['blocks']['hexablock/styled']['variations']['outline'] ?? null)->toBe(['color' => ['text' => '#0f0f0f']])
+        ->and($warnings)->toHaveCount(WP_DEBUG ? 1 : 0, implode("\n", $warnings));
+
+    if (WP_DEBUG) {
+        expect($warnings[0])->toContain('"styles.variations.outline.nope"')->not->toContain('"styles.variations.outline"');
+    }
+});
+
+it('reports nothing for a valid variation of a style the block.json of the block declares', function (): void {
+    register_block_type('hexablock/shape', ['title' => 'Shape', 'styles' => [['name' => 'outline', 'label' => 'Outline']]]);
+
+    try {
+        expect((new WordPressThemeJsonSchema)->leftOut('hexablock/shape', 3, [], ['variations' => ['outline' => ['border' => ['width' => '3px']]]]))->toBe([])
+            ->and((new WordPressThemeJsonSchema)->leftOut('hexablock/shape', 3, [], ['variations' => ['outline' => ['nope' => 'x']]]))->toBe(['styles.variations.outline.nope']);
+    } finally {
+        unregister_block_type('hexablock/shape');
+    }
 });

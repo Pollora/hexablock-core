@@ -292,8 +292,27 @@ it('refuses an attribute that is not an object, or a new one without a type, and
 })->with([
     'a default for an attribute the block does not have' => [['default' => 'x']],
     'a schema without a type' => [['enum' => ['a', 'b']]],
+    'a schema whose type is null' => [['type' => null, 'default' => 'x']],
     'not an object' => ['string'],
 ]);
+
+it('never takes the type away from an existing attribute: "type": null is ignored with a warning, the rest of the attribute is merged', function (): void {
+    $result = merge_with_warnings(card_metadata(), ['attributes' => ['color' => ['type' => null, 'default' => 'rouge'], 'title' => ['type' => null]]]);
+
+    expect($result->metadata['attributes'])->toBe([
+        'color' => ['type' => 'string', 'default' => 'rouge'],
+        'title' => ['type' => 'string', 'default' => ''],
+    ])->and($result->warnings)->toHaveCount(2)
+        ->and($result->warnings[0])->toContain('"type": null', '"color"', '/theme/hexablock/card/block.json')
+        ->and($result->warnings[1])->toContain('"type": null', '"title"');
+});
+
+it('still changes the type of an existing attribute, and removes the attribute itself with null', function (): void {
+    $result = merge_with_warnings(card_metadata(), ['attributes' => ['color' => ['type' => ['string', 'null']], 'title' => null]]);
+
+    expect($result->metadata['attributes'])->toBe(['color' => ['type' => ['string', 'null'], 'default' => 'bleu']])
+        ->and($result->warnings)->toBe([]);
+});
 
 it('adds a new attribute that has a type, and removes an unknown one silently', function (): void {
     $result = merge_with_warnings(card_metadata(), ['attributes' => ['badge' => ['type' => ['string', 'null']], 'unknown' => null]]);
@@ -312,3 +331,60 @@ it('merges into an object of supports, deeply, even the default of a layout: nul
         ->and(merge_with_warnings($metadata, ['supports' => ['layout' => ['default' => null]]], ['supports' => ['layout' => ['default' => ['type' => 'constrained']]]])->metadata['supports']['layout']['default'])
         ->toBe(['type' => 'constrained']);
 });
+
+it('never takes the type away from a schema inside an attribute: items, properties, anyOf and the others', function (): void {
+    $metadata = ['name' => 'hexablock/card', 'attributes' => ['list' => [
+        'type' => 'array',
+        'items' => ['type' => 'object', 'properties' => ['label' => ['type' => 'string'], 'size' => ['type' => 'number']], 'additionalProperties' => ['type' => 'string']],
+    ]]];
+    $patch = ['attributes' => ['list' => [
+        'items' => [
+            'type' => null,
+            'properties' => ['label' => ['type' => null, 'default' => 'x'], 'size' => null],
+            'additionalProperties' => ['type' => null],
+            'patternProperties' => ['^x-' => ['type' => null]],
+        ],
+        'anyOf' => [['type' => null, 'minItems' => 1], ['type' => 'array']],
+        'oneOf' => [['type' => null]],
+    ]]];
+
+    $result = merge_with_warnings($metadata, $patch);
+
+    expect($result->metadata['attributes']['list'])->toBe([
+        'type' => 'array',
+        'items' => [
+            'type' => 'object',
+            'properties' => ['label' => ['type' => 'string', 'default' => 'x']],
+            'additionalProperties' => ['type' => 'string'],
+            'patternProperties' => ['^x-' => []],
+        ],
+        'anyOf' => [['minItems' => 1], ['type' => 'array']],
+        'oneOf' => [[]],
+    ])->and($result->warnings)->toHaveCount(6)
+        ->and(implode("\n", $result->warnings))->toContain(
+            '"list.items"',
+            '"list.items.properties.label"',
+            '"list.items.additionalProperties"',
+            '"list.items.patternProperties.^x-"',
+            '"list.anyOf.0"',
+            '"list.oneOf.0"',
+        );
+});
+
+it('refuses a type null inside a new attribute, and keeps the attribute', function (): void {
+    $result = merge_with_warnings(card_metadata(), ['attributes' => ['tags' => ['type' => 'array', 'items' => ['type' => null]]]]);
+
+    expect($result->metadata['attributes']['tags'])->toBe(['type' => 'array', 'items' => []])
+        ->and($result->warnings)->toHaveCount(1)
+        ->and($result->warnings[0])->toContain('"tags.items"');
+});
+
+it('merges a type WordPress does not know as it is: only null is refused', function (mixed $type, mixed $expected): void {
+    $result = merge_with_warnings(card_metadata(), ['attributes' => ['color' => ['type' => $type]]]);
+
+    expect($result->metadata['attributes']['color']['type'])->toBe($expected)
+        ->and($result->warnings)->toBe([]);
+})->with([
+    'an unknown name' => ['strng', 'strng'],
+    'an empty list' => [[], []],
+]);

@@ -92,3 +92,36 @@ it('leaves out every preset setting WordPress defines', function (string $group,
 it('ignores a preset group that is not an object', function (): void {
     expect(BlockThemeJson::fromArray('hexablock/card', ['version' => 3, 'settings' => ['color' => true]])->ignoredPresets)->toBe([]);
 });
+
+it('lists the places of a tree another one no longer holds, each at the highest level it is missing from', function (array $given, array $kept, array $expected): void {
+    expect(BlockThemeJson::missingPaths($given, $kept, 'styles'))->toBe($expected);
+})->with([
+    'nothing left out' => [['color' => ['text' => '#000']], ['color' => ['text' => '#000']], []],
+    'a key' => [['color' => ['text' => '#000', 'nope' => 'x']], ['color' => ['text' => '#000']], ['styles.color.nope']],
+    'a whole group' => [['color' => 'red', 'spacing' => ['padding' => '1rem']], ['spacing' => ['padding' => '1rem']], ['styles.color']],
+    'deep, in order' => [['a' => ['b' => ['c' => 1, 'd' => 2]], 'e' => 3], ['a' => ['b' => ['c' => 1]]], ['styles.a.b.d', 'styles.e']],
+    'a list item' => [['l' => ['x', 'y']], ['l' => ['x']], ['styles.l.1']],
+    'a value changed, not left out' => [['color' => ['text' => ['x']]], ['color' => ['text' => 'x']], []],
+    'everything' => [['color' => ['text' => '#000']], [], ['styles.color']],
+]);
+
+it('names the faulty key inside a group the schema removed once emptied, when the schema knows the group', function (): void {
+    $known = [['color'], ['elements'], ['elements', 'link']];
+    $asked = [];
+    $knows = static function (array $keys) use ($known, &$asked): bool {
+        $asked[] = $keys;
+
+        return in_array($keys, $known, true);
+    };
+
+    $paths = BlockThemeJson::missingPaths(
+        ['color' => ['nope' => true], 'nope' => ['a' => true], 'elements' => ['link' => [':nope' => ['color' => ['text' => 'x']]]], 'shadow' => 'x'],
+        [],
+        'styles',
+        $knows,
+    );
+
+    expect($paths)->toBe(['styles.color.nope', 'styles.nope', 'styles.elements.link.:nope', 'styles.shadow'])
+        // Only a group (an object with keys) is asked about: a value is reported where it is.
+        ->and($asked)->toBe([['color'], ['nope'], ['elements'], ['elements', 'link'], ['elements', 'link', ':nope']]);
+});

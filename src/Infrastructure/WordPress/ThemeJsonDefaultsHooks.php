@@ -36,9 +36,18 @@ final class ThemeJsonDefaultsHooks
 
     public readonly BlockThemeJsonDefaults $defaults;
 
+    /**
+     * In debug mode (`WP_DEBUG`), the default defaults also check each file against the theme.json schema of the
+     * running WordPress, to report what it would leave out; without it, nothing more runs.
+     */
     public function __construct(?BlockThemeJsonDefaults $defaults = null)
     {
-        $this->defaults = $defaults ?? new BlockThemeJsonDefaults(new LocalFiles, new LocalJsonFiles, self::presetPaths());
+        $this->defaults = $defaults ?? new BlockThemeJsonDefaults(
+            new LocalFiles,
+            new LocalJsonFiles,
+            self::presetPaths(),
+            defined('WP_DEBUG') && (bool) constant('WP_DEBUG') ? new WordPressThemeJsonSchema : null,
+        );
     }
 
     /**
@@ -65,18 +74,20 @@ final class ThemeJsonDefaultsHooks
     }
 
     /**
-     * Hooks into WordPress. Call it before the blocks are registered (before `init`): a block registered earlier is
-     * not found, and debug mode says so.
+     * Hooks into WordPress. Call it before the blocks are registered: before `init`, or from an `init` callback that
+     * runs before them. A block registered earlier is not found; debug mode says so when it is called after `init`.
      */
     public function register(): void
     {
-        if (function_exists('did_action') && did_action('init') > 0) {
+        // did_action() counts init from the moment it starts: a callback of init itself is not "after init".
+        if (function_exists('did_action') && did_action('init') > 0 && ! doing_action('init')) {
             wp_trigger_error('', 'HexaBlock: ThemeJsonDefaultsHooks::register() was called after init; the blocks registered before it get no theme.json defaults.', E_USER_WARNING);
         }
 
         add_filter('block_type_metadata_settings', [$this, 'collect'], self::PRIORITY, 2);
         add_filter('register_block_type_args', [$this, 'confirm'], self::PRIORITY, 2);
         add_filter('wp_theme_json_data_default', [$this, 'inject']);
+        add_action('doing_it_wrong_run', [$this, 'refused']);
     }
 
     public function unregister(): void
@@ -84,6 +95,7 @@ final class ThemeJsonDefaultsHooks
         remove_filter('block_type_metadata_settings', [$this, 'collect'], self::PRIORITY);
         remove_filter('register_block_type_args', [$this, 'confirm'], self::PRIORITY);
         remove_filter('wp_theme_json_data_default', [$this, 'inject']);
+        remove_action('doing_it_wrong_run', [$this, 'refused']);
         $this->pending = [];
     }
 
@@ -108,7 +120,8 @@ final class ThemeJsonDefaultsHooks
     }
 
     /**
-     * The callback of `register_block_type_args`, which WordPress runs only for a registration it accepts: records the
+     * The callback of `register_block_type_args`, which runs in the constructor of `WP_Block_Type`: for a registration
+     * the registry accepts (after its "already registered" check), or a block type other code builds. Records the
      * block noted by collect(), if any.
      */
     public function confirm(mixed $args, mixed $name = null): mixed
@@ -119,6 +132,18 @@ final class ThemeJsonDefaultsHooks
         }
 
         return $args;
+    }
+
+    /**
+     * The callback of `doing_it_wrong_run`, which WordPress runs, in every mode, when it refuses a registration
+     * (`WP_Block_Type_Registry::register()`: a name already registered or not valid): forgets the block noted by
+     * collect(), so that a later registration of the same name without a `block.json` does not take that file.
+     */
+    public function refused(mixed $function = null): void
+    {
+        if ($function === 'WP_Block_Type_Registry::register') {
+            $this->pending = [];
+        }
     }
 
     /**

@@ -32,6 +32,19 @@ final class MetadataMerger
         'render' => 'a block finds its view through the override chain (ADR 0001, R2): override the view file instead',
     ];
 
+    /**
+     * The keywords of a JSON schema under which `rest_validate_value_from_schema()` validates other schemas: a schema
+     * (`items`, `additionalProperties` when it is an object), or a map or a list of schemas.
+     */
+    private const array NESTED_SCHEMAS = [
+        'items' => 'schema',
+        'additionalProperties' => 'schema',
+        'properties' => 'schemas',
+        'patternProperties' => 'schemas',
+        'anyOf' => 'schemas',
+        'oneOf' => 'schemas',
+    ];
+
     /** Lists of objects merged by their `name` instead of being replaced. */
     public const array NAMED_LISTS = ['variations', 'styles'];
 
@@ -141,9 +154,11 @@ final class MetadataMerger
     }
 
     /**
-     * The attributes of a patch WordPress can use, or null when the patch does not give an object of attributes. A new
-     * attribute needs a `type`: WordPress validates every attribute against its schema, and calls one without a type
-     * a mistake (`rest_validate_value_from_schema()`).
+     * The attributes of a patch WordPress can use, or null when the patch does not give an object of attributes. Every
+     * schema of an attribute keeps a `type`: WordPress validates every attribute against its schema, and calls one
+     * without a type a mistake (`rest_validate_value_from_schema()`, run by `/wp/v2/block-renderer` and on every
+     * render), down to the schemas it reads inside it ({@see self::NESTED_SCHEMAS}). So a new attribute needs one, and
+     * `"type": null` cannot take it away, at the top or deeper: that key is ignored, the rest of the attribute is merged.
      *
      * @param  list<string>  $warnings
      * @return array<array-key, mixed>|null
@@ -166,17 +181,76 @@ final class MetadataMerger
             if (! self::isMap($attribute)) {
                 $warnings[] = sprintf('The attribute "%s" of %s is ignored: an attribute is an object (its schema).', $name, $patch->origin);
                 unset($value[$name]);
-            } elseif (! array_key_exists($name, $current) && ! array_key_exists('type', $attribute)) {
+
+                continue;
+            }
+
+            if (! array_key_exists($name, $current) && ($attribute['type'] ?? null) === null) {
                 $warnings[] = sprintf(
                     'The attribute "%s" of %s is ignored: the block has no such attribute, and a new one needs a "type", since WordPress validates every attribute against it.',
                     $name,
                     $patch->origin,
                 );
                 unset($value[$name]);
+
+                continue;
+            }
+
+            $nullTypes = [];
+            $value[$name] = self::withoutNullTypes($attribute, (string) $name, $nullTypes);
+
+            foreach ($nullTypes as $path) {
+                $warnings[] = sprintf(
+                    'The "type": null of "%s" in %s is ignored: WordPress validates an attribute, and the schemas inside it (items, properties), against their type, so they cannot lose it. Remove the attribute itself with "%s": null.',
+                    $path,
+                    $patch->origin,
+                    $name,
+                );
             }
         }
 
         return $value;
+    }
+
+    /**
+     * A schema without the `"type": null` it and the schemas inside it hold, and the dotted path of each one removed.
+     *
+     * @param  array<array-key, mixed>  $schema
+     * @param  list<string>  $found
+     * @return array<array-key, mixed>
+     */
+    private static function withoutNullTypes(array $schema, string $path, array &$found): array
+    {
+        if (array_key_exists('type', $schema) && $schema['type'] === null) {
+            unset($schema['type']);
+            $found[] = $path;
+        }
+
+        foreach (self::NESTED_SCHEMAS as $keyword => $shape) {
+            $nested = $schema[$keyword] ?? null;
+
+            if (! is_array($nested)) {
+                continue;
+            }
+
+            if ($shape === 'schema') {
+                if (! array_is_list($nested)) {
+                    $schema[$keyword] = self::withoutNullTypes($nested, $path.'.'.$keyword, $found);
+                }
+
+                continue;
+            }
+
+            foreach ($nested as $key => $item) {
+                if (self::isMap($item)) {
+                    $nested[$key] = self::withoutNullTypes($item, $path.'.'.$keyword.'.'.$key, $found);
+                }
+            }
+
+            $schema[$keyword] = $nested;
+        }
+
+        return $schema;
     }
 
     /**

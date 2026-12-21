@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pollora\HexaBlock\Core\Domain\ThemeJson;
 
+use Closure;
 use Pollora\HexaBlock\Core\Domain\Exceptions\InvalidBlockThemeJsonException;
 
 /**
@@ -90,6 +91,36 @@ final readonly class BlockThemeJson
             array_values(array_map(strval(...), array_diff(array_keys($data), self::KNOWN_KEYS))),
             $ignoredPresets,
         );
+    }
+
+    /**
+     * The places of a tree that another one, built from it, no longer holds: what a schema left out, as dotted paths
+     * under the prefix. A schema also removes a group it emptied: when the group is one it knows (`$knows`, given
+     * the path of keys under the prefix), the keys inside it are reported instead, so each path names the faulty key.
+     *
+     * @param  array<array-key, mixed>  $given
+     * @param  array<array-key, mixed>  $kept
+     * @param  (Closure(list<array-key>): bool)|null  $knows  whether the schema knows a group, when it removed it
+     * @param  list<array-key>  $keys  the keys of the given tree under the prefix
+     * @return list<string>
+     */
+    public static function missingPaths(array $given, array $kept, string $prefix, ?Closure $knows = null, array $keys = []): array
+    {
+        $paths = [];
+
+        foreach ($given as $key => $value) {
+            $path = $prefix.'.'.$key;
+            $at = [...$keys, $key];
+
+            if (! array_key_exists($key, $kept)) {
+                $emptied = is_array($value) && $value !== [] && ! array_is_list($value) && $knows instanceof Closure && $knows($at);
+                $paths = $emptied ? [...$paths, ...self::missingPaths($value, [], $path, $knows, $at)] : [...$paths, $path];
+            } elseif (is_array($value) && is_array($kept[$key])) {
+                $paths = [...$paths, ...self::missingPaths($value, $kept[$key], $path, $knows, $at)];
+            }
+        }
+
+        return $paths;
     }
 
     public function isEmpty(): bool
