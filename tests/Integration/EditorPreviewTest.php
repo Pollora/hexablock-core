@@ -230,3 +230,123 @@ it('registers the editor runtime as an inline script, debug mode first', functio
         ->and(is_array($before) ? implode("\n", $before) : '')->toContain('window.hexablock.debug = false;')
         ->and(is_array($after) ? implode("\n", $after) : '')->toContain('root.hexablock.blocks = {');
 });
+
+/**
+ * The warnings HexaBlock gives while `$run` runs: WordPress triggers them in debug mode only.
+ *
+ * @return list<string>
+ */
+function editorWarnings(Closure $run): array
+{
+    $warnings = [];
+
+    set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+        if (! str_starts_with($message, 'HexaBlock: ')) {
+            return false;
+        }
+
+        $warnings[] = $message;
+
+        return true;
+    }, E_USER_WARNING);
+
+    try {
+        $run();
+    } finally {
+        restore_error_handler();
+    }
+
+    return $warnings;
+}
+
+/**
+ * The warnings of the preview of a block while a filter adds HTML to it, before or after.
+ *
+ * @return array{html: string, warnings: list<string>}
+ */
+function previewWithFilter(string $block, string $hook, bool $before): array
+{
+    $filter = static fn (mixed $html): mixed => is_string($html) ? ($before ? '<div class="ad">Ad</div>'.$html : $html.'<div class="ad">Ad</div>') : $html;
+    $html = '';
+
+    add_filter($hook, $filter, 10, 1);
+
+    try {
+        $warnings = editorWarnings(function () use ($block, &$html): void {
+            $html = renderedOf(previewOf($block, $block === 'acme/card' ? ['title' => 'Hello'] : []));
+        });
+    } finally {
+        remove_filter($hook, $filter, 10);
+    }
+
+    return ['html' => $html, 'warnings' => $warnings];
+}
+
+/**
+ * Runs `$run`, then removes from the given hooks every callback it added: an editor a test starts stays out of the next.
+ */
+function withHooksRestored(array $hooks, Closure $run): mixed
+{
+    global $wp_filter;
+
+    $before = [];
+
+    foreach ($hooks as $hook) {
+        $before[$hook] = isset($wp_filter[$hook]) ? array_map(array_keys(...), $wp_filter[$hook]->callbacks) : [];
+    }
+
+    try {
+        return $run();
+    } finally {
+        foreach ($hooks as $hook) {
+            foreach (isset($wp_filter[$hook]) ? $wp_filter[$hook]->callbacks : [] as $priority => $callbacks) {
+                foreach ($callbacks as $id => $callback) {
+                    if (! in_array($id, $before[$hook][$priority] ?? [], true)) {
+                        remove_filter($hook, $callback['function'], $priority);
+                    }
+                }
+            }
+        }
+    }
+}
+
+it('warns once in debug mode when a filter adds content before the preview, which hides the inner blocks from the editor', function (string $hook): void {
+    $hooks = ['init', 'rest_request_before_callbacks', 'rest_request_after_callbacks', 'render_block_context'];
+    $listening = static fn (): int => count($GLOBALS['wp_filter']['rest_request_after_callbacks']->callbacks[10] ?? []);
+    $count = $listening();
+
+    // A second editor listens, as when a collection and a project each start one: still one warning.
+    $preview = withHooksRestored($hooks, function () use ($hook, $listening, $count): array {
+        (new BlockEditor(errors: new IntegrationErrorReporter, isDebug: false))->listen();
+        expect($listening())->toBe($count + 1);
+
+        return previewWithFilter('acme/card', $hook, before: true);
+    });
+
+    expect($listening())->toBe($count);
+
+    expect($preview['html'])->toMatch('/^<div class="ad">Ad<\/div><!--hexablock-slot:[a-f0-9]{32}-->/')
+        ->and($preview['warnings'])->toBe(WP_DEBUG
+            ? ['HexaBlock: something was added before the HTML of the block "acme/card" in its editor preview, by a render_block or '
+                .'render_block_acme/card filter: the editor no longer finds its inner blocks, which do not show. Add content after '
+                ."the block's HTML, or leave the editor preview (the block renderer REST route) alone."]
+            : []);
+})->with(['render_block', 'render_block_acme/card']);
+
+it('does not warn when a filter adds content after the preview, or before a preview without inner blocks', function (string $block, bool $before): void {
+    $preview = previewWithFilter($block, 'render_block', $before);
+
+    expect($preview['html'])->toContain('<div class="ad">Ad</div>')
+        ->and($preview['warnings'])->toBe([]);
+})->with([
+    'after the inner blocks' => ['acme/card', false],
+    'before a view without the tag' => ['acme/context', true],
+]);
+
+it('does not warn for a block the engine does not render, whatever its preview holds', function (): void {
+    if (! WP_Block_Type_Registry::get_instance()->is_registered('acme/foreign')) {
+        register_block_type('acme/foreign', ['render_callback' => static fn (): string => '<p>x</p><!--hexablock-slot:'.str_repeat('a', 32).'-->']);
+    }
+
+    expect(editorWarnings(fn () => previewOf('acme/foreign')))->toBe([]);
+});

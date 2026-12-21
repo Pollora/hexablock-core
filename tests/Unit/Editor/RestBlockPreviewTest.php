@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Brain\Monkey\Filters;
+use Pollora\HexaBlock\Core\Domain\Contracts\DebugWarnings;
 use Pollora\HexaBlock\Core\Infrastructure\Editor\RenderCallback;
 use Pollora\HexaBlock\Core\Infrastructure\Editor\RestBlockPreview;
 
@@ -196,3 +197,69 @@ it('takes from the client only the context keys a registered block provides', fu
 
     expect($preview->context([], ['blockName' => 'acme/looped'], null))->toBe(['queryId' => 3, 'acme/tone' => 'dark']);
 });
+
+/** Debug warnings that keep their messages. */
+function recordingWarnings(): DebugWarnings
+{
+    return new class implements DebugWarnings
+    {
+        /** @var list<string> */
+        public array $messages = [];
+
+        public function warn(string $message): void
+        {
+            $this->messages[] = $message;
+        }
+    };
+}
+
+/**
+ * The warnings of the end of a preview of `$block` that answered `$response`.
+ *
+ * @return list<string>
+ */
+function previewWarnings(string $block, mixed $response, bool $fails = false): array
+{
+    $warnings = recordingWarnings();
+    $preview = new RestBlockPreview($warnings);
+    $preview->start($response, null, rendererRequest($block));
+
+    if ($fails) {
+        $preview->fail('failed');
+    }
+
+    $preview->end($response);
+
+    return $warnings->messages;
+}
+
+it('warns when something stands before the comment that opens the preview of a block the engine renders', function (string $before): void {
+    WP_Block_Type_Registry::get_instance()->register('acme/card', renderCallback: engineCallback());
+
+    expect(previewWarnings('acme/card', ['rendered' => $before.'<!--hexablock-slot:'.str_repeat('ab', 16).'--><section></section>']))
+        ->toHaveCount(1)
+        ->and(previewWarnings('acme/card', ['rendered' => $before.'<!--hexablock-slot:'.str_repeat('ab', 16).'-->'])[0])
+        ->toStartWith('HexaBlock: something was added before the HTML of the block "acme/card" in its editor preview');
+})->with([
+    'an element' => '<div>Ad</div>',
+    'a blank' => "\n",
+    'a comment' => '<!-- ad -->',
+    // A limit: the browser's parser drops this end tag and the editor still finds the inner blocks, but it warns.
+    'an end tag left over' => '</div>',
+]);
+
+it('does not warn for a preview that opens with its comment, holds none, failed, or is not a block the engine renders', function (string $block, mixed $response, bool $fails): void {
+    WP_Block_Type_Registry::get_instance()->register('acme/card', renderCallback: engineCallback());
+    WP_Block_Type_Registry::get_instance()->register('core/html', renderCallback: static fn (): string => '');
+
+    expect(previewWarnings($block, $response, $fails))->toBe([]);
+})->with([
+    'the comment first, content after' => ['acme/card', ['rendered' => '<!--hexablock-slot:'.str_repeat('ab', 16).'--><section></section><div>Ad</div>'], false],
+    'no comment' => ['acme/card', ['rendered' => '<div>Ad</div><section></section>'], false],
+    'a comment without a token' => ['acme/card', ['rendered' => '<div>Ad</div><!--hexablock-slot:--><section></section>'], false],
+    'a failed preview' => ['acme/card', ['rendered' => '<div>Ad</div><!--hexablock-slot:'.str_repeat('ab', 16).'-->'], true],
+    'no rendered HTML' => ['acme/card', ['code' => 'x'], false],
+    'not an array' => ['acme/card', 'response', false],
+    'a block of another callback' => ['core/html', ['rendered' => '<div>Ad</div><!--hexablock-slot:'.str_repeat('ab', 16).'-->'], false],
+    'an unregistered block' => ['acme/unregistered', ['rendered' => '<div>Ad</div><!--hexablock-slot:'.str_repeat('ab', 16).'-->'], false],
+]);
