@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Pollora\HexaBlock\Core\Infrastructure\WordPress;
 
 use Pollora\HexaBlock\Core\Domain\Assets\AssetUrl;
-use Pollora\HexaBlock\Core\Domain\Contracts\AssetUrls;
+use Pollora\HexaBlock\Core\Domain\Contracts\FlushableAssetUrls;
 
 /**
  * Adapter: the URL of a plain file, from the directory of WordPress that holds it: the active theme, the parent theme,
@@ -22,7 +22,7 @@ use Pollora\HexaBlock\Core\Domain\Contracts\AssetUrls;
  * WordPress: the folders linked into the must-use plugins directory are read from it. A file outside every one of them
  * has no URL here.
  */
-final class WordPressAssetUrls implements AssetUrls
+final class WordPressAssetUrls implements FlushableAssetUrls
 {
     /** @var list<array{directory: string, url: string}>|null the most specific directory first */
     private ?array $roots = null;
@@ -65,7 +65,9 @@ final class WordPressAssetUrls implements AssetUrls
     }
 
     /**
-     * Forgets the directories read from WordPress: call it after a switch of theme during the request.
+     * Forgets the directories read from WordPress, read once per request otherwise: the asset hooks call it, through
+     * their chain of URLs, on `switch_theme` and `switch_blog`, so that a block registered after a switch of theme or
+     * of site gets the URLs of the new theme.
      */
     public function flush(): void
     {
@@ -111,33 +113,31 @@ final class WordPressAssetUrls implements AssetUrls
     }
 
     /**
-     * The active theme and its parent, when WordPress serves their folder: under the content directory, the WordPress
-     * directory or a plugins directory, the places `get_theme_root_uri()` can turn into a URL. A theme folder elsewhere
-     * (the `themes/` folder at the root of a Pollora project) has a URL that serves nothing: Pollora points it to the
-     * content directory, and serves the files of a theme through its build only. Its files get no URL here, so that the
-     * block keeps its own file (with a warning) instead of loading a URL that is not found.
+     * The active theme and its parent, when WordPress gives their folder a URL. `get_theme_root_uri()` builds the URL
+     * of a theme folder from the path of its theme directory as it is given (`register_theme_directory()`), without
+     * following links: under the content directory, the WordPress directory or a plugins directory, it turns it into a
+     * URL of that directory; anywhere else, it has no URL to give and returns the path itself, which a filter of
+     * `theme_root_uri` may replace by a URL that serves nothing (the `themes/` folder at the root of a Pollora project,
+     * which Pollora points to the content directory, and whose files are served through its build only). The same
+     * test is made here, on the folder of the theme as WordPress gives it: a theme elsewhere gives its files no URL,
+     * so that the block keeps its own file (with a warning) instead of loading a URL that is not found. A file of such a
+     * theme that a link leads to from a directory WordPress serves is still served from there, by its real path.
      *
      * @return list<array{0: string, 1: string}>
      */
     private static function servedThemes(): array
     {
         $served = [];
-        $places = [];
-
-        foreach ([WP_CONTENT_DIR, ABSPATH, WP_PLUGIN_DIR, WPMU_PLUGIN_DIR] as $place) {
-            array_push($places, self::normalize($place), self::real($place));
-        }
-
-        $places = array_filter($places);
+        $places = array_map(self::normalize(...), [WP_CONTENT_DIR, ABSPATH, WP_PLUGIN_DIR, WPMU_PLUGIN_DIR]);
 
         foreach ([[get_stylesheet_directory(), get_stylesheet_directory_uri()], [get_template_directory(), get_template_directory_uri()]] as [$directory, $url]) {
-            foreach (array_filter([self::normalize($directory), self::real($directory)]) as $known) {
-                foreach ($places as $place) {
-                    if (str_starts_with($known.'/', $place.'/')) {
-                        $served[] = [$directory, $url];
+            $given = self::normalize($directory);
 
-                        continue 3;
-                    }
+            foreach ($places as $place) {
+                if ($given !== '' && $place !== '' && str_starts_with($given.'/', $place.'/')) {
+                    $served[] = [$directory, $url];
+
+                    continue 2;
                 }
             }
         }

@@ -388,3 +388,41 @@ it('looks the files up again once flushed', function (): void {
 
     expect($resolver->resolve(card(), OverrideLayer::View)?->path)->toBe('/child/hexablock/card/render.php');
 });
+
+it('reads the folders of the theme again once told the theme changed, and keeps what it found', function (): void {
+    $active = '/child';
+    $themes = new class($active) implements ThemeDirectories
+    {
+        public function __construct(public string $stylesheet) {}
+
+        public function stylesheet(): string
+        {
+            return $this->stylesheet;
+        }
+
+        public function template(): string
+        {
+            return $this->stylesheet;
+        }
+    };
+    $files = new FakeFiles([...CARD_DEFAULTS, '/child/hexablock/card/style.css', '/other/hexablock/card/style.css']);
+    $resolver = new OverrideResolver($themes, $files, new FakeHooks, renderers());
+
+    expect($resolver->resolve(card(), OverrideLayer::Style)?->path)->toBe('/child/hexablock/card/style.css');
+
+    $themes->stylesheet = '/other';
+
+    // Read once per request: the switch is not seen until the resolver is told.
+    expect($resolver->resolve(card(), OverrideLayer::Style)?->path)->toBe('/child/hexablock/card/style.css');
+
+    $resolver->forgetThemes();
+
+    expect($resolver->resolve(card(), OverrideLayer::Style)?->path)->toBe('/other/hexablock/card/style.css');
+
+    // What was found for the first theme is kept, by directory: a file removed since is not seen without a flush.
+    $files->paths = array_values(array_diff($files->paths, ['/child/hexablock/card/style.css']));
+    $themes->stylesheet = '/child';
+    $resolver->forgetThemes();
+
+    expect($resolver->resolve(card(), OverrideLayer::Style)?->path)->toBe('/child/hexablock/card/style.css');
+});

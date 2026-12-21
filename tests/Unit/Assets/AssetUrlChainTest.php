@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Pollora\HexaBlock\Core\Application\Assets\AssetUrlChain;
 use Pollora\HexaBlock\Core\Domain\Assets\AssetUrl;
 use Pollora\HexaBlock\Core\Domain\Contracts\AssetUrls;
+use Pollora\HexaBlock\Core\Domain\Contracts\FlushableAssetUrls;
 use Pollora\HexaBlock\Core\Domain\Contracts\Hooks;
 use Pollora\HexaBlock\Core\Domain\Exceptions\InvalidOverrideFilterResultException;
 
@@ -87,3 +88,24 @@ it('lets a callback of the filter keep the file of the block', function (mixed $
 it('rejects a callback of the filter that returns something else than a URL', function (): void {
     asset_url_chain([], fn (): array => [])->url('/a.css', 'hexablock/card');
 })->throws(InvalidOverrideFilterResultException::class, 'A callback of "pollora/hexablock/asset_url" returned array for the block "hexablock/card"');
+
+it('flushes the sources that keep what they read from the site, and only those', function (): void {
+    $flushable = new class implements FlushableAssetUrls
+    {
+        public int $flushes = 0;
+
+        public function url(string $path): ?AssetUrl
+        {
+            return null;
+        }
+
+        public function flush(): void
+        {
+            $this->flushes++;
+        }
+    };
+
+    asset_url_chain([asset_source([]), $flushable])->flush();
+
+    expect($flushable->flushes)->toBe(1);
+});
