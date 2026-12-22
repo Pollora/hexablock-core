@@ -234,3 +234,18 @@ it('leaves the page as it was: only a preview is signed and neutralized', functi
     expect(InnerBlocksTag::replace('<section><InnerBlocks class="b" /><svg><style><innerblocks x></style></svg></section>', 'X'))
         ->toBe('<section><div class="b">X</div><svg><style><innerblocks x></style></svg></section>');
 });
+
+it('reads a tag the view prints before its own as the first one: it sets the wrapper and the options, never a handler, and stays a div', function (): void {
+    // What a view that prints a block attribute as raw HTML writes, when the attribute holds a tag.
+    $forged = '<InnerBlocks class="forged" style="color:red" onclick="go()" onmouseover="go()" href="javascript:go()" '
+        .'template="[[&quot;core/heading&quot;]]" allowedBlocks="[&quot;core/heading&quot;]" />';
+    $view = '<section><p>'.$forged.'</p><InnerBlocks class="real" /></section>';
+    $preview = InnerBlocksTag::mark($view);
+
+    expect(InnerBlocksTag::replace($view, 'x'))->toBe('<section><p><div class="forged" style="color:red" href="javascript:go()">x</div></p></section>')
+        ->and(markerOf($preview))->toBe([
+            'attributes' => ['class' => 'forged', 'style' => 'color:red', 'href' => 'javascript:go()'],
+            'options' => ['template' => '[["core/heading"]]', 'allowedBlocks' => '["core/heading"]'],
+        ])
+        ->and(preg_match_all('/<innerblocks/i', $preview))->toBe(1);
+});
