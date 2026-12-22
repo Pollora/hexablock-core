@@ -51,8 +51,10 @@ it('hooks into block_type_metadata and unhooks', function (): void {
     // Priority 9: before wp_migrate_old_typography_shape (10), so that an override in the old shape is migrated too.
     Functions\expect('add_filter')->once()->with('block_type_metadata', [$hooks, 'filter'], 9);
     Functions\expect('add_filter')->once()->with('get_block_type_variations', [$hooks, 'variations'], 10, 2);
+    Functions\expect('add_filter')->once()->with('register_block_type_args', [$hooks, 'registered'], 10, 2);
     Functions\expect('remove_filter')->once()->with('block_type_metadata', [$hooks, 'filter'], 9);
     Functions\expect('remove_filter')->once()->with('get_block_type_variations', [$hooks, 'variations'], 10);
+    Functions\expect('remove_filter')->once()->with('register_block_type_args', [$hooks, 'registered'], 10);
 
     $hooks->register();
     $hooks->unregister();
@@ -64,6 +66,7 @@ it('hooks the overrides of Blocks once, and swaps them for the ones given', func
 
     Functions\expect('add_filter')->twice()->with('block_type_metadata', Mockery::type('array'), 9);
     Functions\expect('add_filter')->twice()->with('get_block_type_variations', Mockery::type('array'), 10, 2);
+    Functions\expect('add_filter')->twice()->with('register_block_type_args', Mockery::type('array'), 10, 2);
     Functions\when('remove_filter')->justReturn(true);
 
     expect(Blocks::boot($first))->toBe($first)
@@ -130,4 +133,21 @@ it('keeps an extension obtained from Blocks before the overrides are swapped wor
 
     expect($attributes['color']['default'] ?? null)->toBe('noir')
         ->and(Blocks::extend('hexablock/merge-card'))->toBe($card);
+});
+
+it('reports, through WordPress, an extension of a block registered without a block.json, and returns the arguments unchanged', function (): void {
+    $messages = [];
+    Functions\when('wp_trigger_error')->alias(function (string $function, string $message, int $level) use (&$messages): void {
+        $messages[] = [$message, $level];
+    });
+    $overrides = metadata_overrides();
+    $overrides->extend('hexablock/raw')->defaults(['color' => 'noir']);
+    $hooks = new BlockMetadataHooks($overrides);
+    $args = ['attributes' => ['color' => ['type' => 'string']]];
+
+    expect($hooks->registered($args, 'hexablock/raw'))->toBe($args)
+        ->and($hooks->registered($args, null))->toBe($args)
+        ->and($messages)->toHaveCount(1)
+        ->and($messages[0][0])->toContain("Blocks::extend('hexablock/raw')->defaults()", 'never applies')
+        ->and($messages[0][1])->toBe(E_USER_WARNING);
 });

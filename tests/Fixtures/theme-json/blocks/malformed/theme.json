@@ -1,0 +1,12 @@
+{
+    "version": 3,
+    "settings": {
+        "color": "red",
+        "spacing": { "padding": true, "nope": true }
+    },
+    "styles": {
+        "color": { "text": "#123456", "nope": "x" },
+        "elements": { "nope": { "color": { "text": "#000" } } },
+        "blocks": { "core/paragraph": { "color": { "text": "#000" } } }
+    }
+}

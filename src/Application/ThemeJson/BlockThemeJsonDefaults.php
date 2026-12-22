@@ -6,6 +6,7 @@ namespace Pollora\HexaBlock\Core\Application\ThemeJson;
 
 use Pollora\HexaBlock\Core\Domain\Contracts\Files;
 use Pollora\HexaBlock\Core\Domain\Contracts\JsonFiles;
+use Pollora\HexaBlock\Core\Domain\Contracts\ThemeJsonSchema;
 use Pollora\HexaBlock\Core\Domain\Exceptions\InvalidBlockThemeJsonException;
 use Pollora\HexaBlock\Core\Domain\Exceptions\UnreadableJsonFileException;
 use Pollora\HexaBlock\Core\Domain\ThemeJson\BlockThemeJson;
@@ -33,11 +34,14 @@ final class BlockThemeJsonDefaults
 
     /**
      * @param  list<array{string, string}>  $presetPaths  the preset settings a block may not declare, as [group, key]
+     * @param  ThemeJsonSchema|null  $schema  when given (debug mode), the places of a file the schema of WordPress
+     *                                        leaves out are reported too; the file is merged as it is all the same
      */
     public function __construct(
         private readonly Files $files,
         private readonly JsonFiles $json,
         private readonly array $presetPaths = BlockThemeJson::PRESET_PATHS,
+        private readonly ?ThemeJsonSchema $schema = null,
     ) {}
 
     /**
@@ -166,6 +170,17 @@ final class BlockThemeJsonDefaults
                 $block,
                 $path,
                 implode('", "', $defaults->ignoredPresets),
+            );
+        }
+
+        $leftOut = $this->schema?->leftOut($block, $defaults->version, $defaults->settings, $defaults->styles) ?? [];
+
+        if ($leftOut !== []) {
+            $this->warnings[] = sprintf(
+                'WordPress leaves out "%s" of the theme.json of the block "%s" (%s): its theme.json schema has no such key there, or expects another kind of value (an object where a string is given, a boolean).',
+                implode('", "', $leftOut),
+                $block,
+                $path,
             );
         }
 

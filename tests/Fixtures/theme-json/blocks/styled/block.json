@@ -1,0 +1,7 @@
+{
+    "apiVersion": 3,
+    "name": "hexablock/styled",
+    "title": "Style variation declared in block.json (HexaBlock test)",
+    "category": "design",
+    "styles": [{ "name": "outline", "label": "Outline" }]
+}

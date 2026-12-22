@@ -332,3 +332,111 @@ it('serves the merged variations of a variations file in /wp/v2/block-types', fu
         wp_delete_user(is_int($user) ? $user : 0);
     }
 });
+
+it('warns in debug mode only when code extends a block registered without a block.json, before or after it registers', function (): void {
+    with_clean_blocks(function (): void {
+        Blocks::extend('hexablock/raw-card')->defaults(['color' => 'noir']);
+
+        try {
+            $registration = user_warnings(static function (): void {
+                register_block_type('hexablock/raw-card', ['attributes' => ['color' => ['type' => 'string', 'default' => 'bleu']]]);
+            });
+            $late = user_warnings(static function (): void {
+                Blocks::extend('hexablock/raw-card')->supports(['html' => false]);
+            });
+            $registered = WP_Block_Type_Registry::get_instance()->get_registered('hexablock/raw-card');
+
+            // The extension never applies, in both modes; the warnings come with WP_DEBUG only.
+            expect($registered?->attributes['color']['default'] ?? null)->toBe('bleu')
+                ->and($registration)->toHaveCount(WP_DEBUG ? 1 : 0)
+                ->and($late)->toHaveCount(WP_DEBUG ? 1 : 0);
+
+            if (WP_DEBUG) {
+                expect($registration[0])->toContain("Blocks::extend('hexablock/raw-card')", 'defaults()', 'never applies')
+                    ->and($late[0])->toContain('supports()', 'never applies');
+            }
+        } finally {
+            unregister_block_type('hexablock/raw-card');
+        }
+    });
+});
+
+it('warns in debug mode only when code extends a block under the name register_block_type() gives instead of its own', function (): void {
+    with_clean_blocks(function (): void {
+        $fixtures = dirname(__DIR__).'/Fixtures/metadata';
+        Blocks::extend('acme/merge-card')->defaults(['color' => 'noir']);
+
+        try {
+            $warnings = user_warnings(static function () use ($fixtures): void {
+                register_block_type($fixtures.'/blocks/merge-card', ['name' => 'acme/merge-card']);
+            });
+
+            expect(WP_Block_Type_Registry::get_instance()->get_registered('acme/merge-card')?->attributes['color']['default'] ?? null)->toBe('bleu')
+                ->and($warnings)->toHaveCount(WP_DEBUG ? 1 : 0);
+        } finally {
+            unregister_block_type('acme/merge-card');
+        }
+    });
+});
+
+it('does not warn when code extends a block registered from its block.json', function (): void {
+    with_clean_blocks(function (): void {
+        $fixtures = dirname(__DIR__).'/Fixtures/metadata';
+        Blocks::extend('hexablock/merge-card')->defaults(['color' => 'noir']);
+
+        try {
+            $warnings = user_warnings(static function () use ($fixtures): void {
+                register_block_type_from_metadata($fixtures.'/blocks/merge-card');
+            });
+
+            expect($warnings)->toBe([])
+                ->and(WP_Block_Type_Registry::get_instance()->get_registered('hexablock/merge-card')?->attributes['color']['default'] ?? null)->toBe('noir');
+        } finally {
+            unregister_block_type('hexablock/merge-card');
+        }
+    });
+});
+
+it('keeps the type of an attribute that an override sets to null, in both modes, so that WordPress still validates it', function (): void {
+    $user = wp_insert_user(['user_login' => 'hexablock-type-null', 'user_pass' => wp_generate_password(), 'role' => 'editor']);
+    $previous = get_current_user_id();
+    wp_set_current_user(is_int($user) ? $user : 0);
+
+    try {
+        with_clean_blocks(function (): void {
+            $fixtures = dirname(__DIR__).'/Fixtures/metadata';
+            Blocks::extend('hexablock/merge-card')->attributes(['color' => ['type' => null, 'default' => 'rouge']]);
+
+            try {
+                $warnings = user_warnings(static function () use ($fixtures): void {
+                    register_block_type_from_metadata($fixtures.'/blocks/merge-card');
+                });
+                $render = static function (array $attributes): WP_REST_Response {
+                    $request = new WP_REST_Request('GET', '/wp/v2/block-renderer/hexablock/merge-card');
+                    $request->set_param('context', 'edit');
+                    $request->set_param('attributes', $attributes);
+
+                    return rest_ensure_response(rest_do_request($request));
+                };
+                $valid = $render(['color' => 'vert']);
+                $invalid = $render(['color' => ['not', 'a', 'string']]);
+
+                expect(WP_Block_Type_Registry::get_instance()->get_registered('hexablock/merge-card')?->attributes['color'] ?? null)
+                    ->toBe(['type' => 'string', 'default' => 'rouge'])
+                    ->and($valid->get_status())->toBe(200)
+                    ->and($invalid->get_status())->toBe(400)
+                    ->and($warnings)->toHaveCount(WP_DEBUG ? 1 : 0);
+
+                if (WP_DEBUG) {
+                    expect($warnings[0])->toContain('"type": null', '"color"', "Blocks::extend('hexablock/merge-card')", 'attributes()');
+                }
+            } finally {
+                unregister_block_type('hexablock/merge-card');
+            }
+        });
+    } finally {
+        wp_set_current_user($previous);
+        require_once ABSPATH.'wp-admin/includes/user.php';
+        wp_delete_user(is_int($user) ? $user : 0);
+    }
+});
