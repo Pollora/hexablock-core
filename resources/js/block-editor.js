@@ -62,6 +62,8 @@
 
     var HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 
+    var SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
     /** SVG animations, which can set another attribute of their parent, such as a link's href. */
     var ANIMATIONS = ['animate', 'animatemotion', 'animatetransform', 'discard', 'set'];
 
@@ -168,14 +170,14 @@
 
     /**
      * Whether an attribute of an element holds a URL the browser loads as an image only: the src of an HTML img, the
-     * poster of a video, the href of an SVG image.
+     * poster of a video, the href of an SVG image (in the SVG namespace only: a MathML image is no SVG image).
      */
-    function isImageUrl(tag, isHtml, attribute) {
-        if (isHtml) {
+    function isImageUrl(tag, namespace, attribute) {
+        if (!namespace || namespace === HTML_NAMESPACE) {
             return (tag === 'img' && attribute === 'src') || (tag === 'video' && attribute === 'poster');
         }
 
-        return tag === 'image' && (attribute === 'href' || attribute === 'xlink:href');
+        return namespace === SVG_NAMESPACE && tag === 'image' && (attribute === 'href' || attribute === 'xlink:href');
     }
 
     /**
@@ -203,9 +205,10 @@
 
     /**
      * The props of an element from its attributes, as [name, value] pairs, and its inline style apart, as CSS text.
-     * `tag` and `isHtml` name the element, whose attributes may load an image (isImageUrl()).
+     * `tag` and `namespace` name the element, whose attributes may load an image (isImageUrl()); without them, the
+     * attributes load no image.
      */
-    function toProps(pairs, key, isAnimation, tag, isHtml) {
+    function toProps(pairs, key, isAnimation, tag, namespace) {
         var props = {};
         var css = '';
 
@@ -224,7 +227,7 @@
             }
 
             // A document in an attribute, or a URL that runs code (javascript:...): not in the editor.
-            if (lower === 'srcdoc' || (URL_ATTRIBUTES.indexOf(lower) !== -1 && !isSafeUrl(value, isImageUrl(tag, isHtml, lower)))) {
+            if (lower === 'srcdoc' || (URL_ATTRIBUTES.indexOf(lower) !== -1 && !isSafeUrl(value, tag !== undefined && isImageUrl(tag, namespace, lower)))) {
                 return;
             }
 
@@ -634,7 +637,7 @@
             return null;
         }
 
-        var converted = toProps(attributePairs(node), undefined, isAnimation, tag, isHtml);
+        var converted = toProps(attributePairs(node), undefined, isAnimation, tag, node.namespaceURI);
 
         if (carried) {
             converted = without(converted, carried);

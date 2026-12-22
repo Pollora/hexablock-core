@@ -238,6 +238,7 @@ const SVG_LOADERS = {
     'video poster': (url) => '<video poster="' + url + '"></video>',
     'svg image href': (url) => '<svg><image href="' + url + '"></image></svg>',
     'svg image xlink:href': (url) => '<svg><image xlink:href="' + url + '"></image></svg>',
+    'math image href': (url) => '<math><image href="' + url + '"></image></math>',
     'a href': (url) => '<a href="' + url + '">a</a>',
     'area href': (url) => '<map name="m"><area href="' + url + '" shape="default"></map>',
     'iframe src': (url) => '<iframe src="' + url + '"></iframe>',

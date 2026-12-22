@@ -475,7 +475,8 @@ test('keeps an SVG data: URL where the browser loads it as an image only: img sr
         + '<video id="d7" src="' + svg + '"><source id="d8" src="' + svg + '"></video><audio id="d9" src="' + svg + '"></audio>'
         + '<img id="d10" src="data:text/html,x" alt=""><video id="d11" poster="data:text/html,x"></video>'
         + '<svg><a id="d12" href="' + svg + '"><text>t</text></a><use id="d13" href="' + svg + '"></use><image id="d14" href="data:text/html,x"></image>'
-        + '<rect id="d15"><animate attributeName="fill" to="' + svg + '" values="red;' + svg + '"></animate></rect></svg>';
+        + '<rect id="d15"><animate attributeName="fill" to="' + svg + '" values="red;' + svg + '"></animate></rect></svg>'
+        + '<math><image id="d16" href="' + svg + '"></image></math>';
     const all = nodes(load().render('<section>' + kept + dropped + '<object data="' + svg + '"></object><embed src="' + svg + '"></section>', blockProps()));
     const url = (id) => {
         const attributes = all.find((node) => node.attributes.id === id).attributes;
@@ -484,7 +485,7 @@ test('keeps an SVG data: URL where the browser loads it as an image only: img sr
     };
 
     assert.deepEqual(['k1', 'k2', 'k3', 'k4', 'k5'].map(url), [svg, base64, svg, svg, base64]);
-    assert.deepEqual(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10', 'd11', 'd12', 'd13', 'd14'].map(url), Array(14).fill(undefined));
+    assert.deepEqual(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10', 'd11', 'd12', 'd13', 'd14', 'd16'].map(url), Array(15).fill(undefined));
     assert.deepEqual(all.find((node) => node.tag === 'animate').attributes, { attributename: 'fill' });
     assert.deepEqual(all.filter((node) => ['object', 'embed'].includes(node.tag)), []);
 });
