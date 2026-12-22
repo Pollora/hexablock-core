@@ -197,15 +197,21 @@ final class MetadataMerger
             }
 
             $nullTypes = [];
-            $value[$name] = self::withoutNullTypes($attribute, (string) $name, $nullTypes);
+            $value[$name] = self::withoutNullTypes($attribute, $current[$name] ?? null, (string) $name, $nullTypes);
 
-            foreach ($nullTypes as $path) {
-                $warnings[] = sprintf(
-                    'The "type": null of "%s" in %s is ignored: WordPress validates an attribute, and the schemas inside it (items, properties), against their type, so they cannot lose it. Remove the attribute itself with "%s": null.',
-                    $path,
-                    $patch->origin,
-                    $name,
-                );
+            foreach ($nullTypes as $path => $keepsType) {
+                $warnings[] = $keepsType
+                    ? sprintf(
+                        'The "type": null of "%s" in %s is ignored, and the schema keeps its type: WordPress validates an attribute, and the schemas inside it (items, properties), against their type. Remove the attribute itself with "%s": null.',
+                        $path,
+                        $patch->origin,
+                        $name,
+                    )
+                    : sprintf(
+                        'The "type": null of "%s" in %s is removed, and that schema has no type to keep: WordPress reports it each time it validates the attribute. Give it a type.',
+                        $path,
+                        $patch->origin,
+                    );
             }
         }
 
@@ -213,17 +219,22 @@ final class MetadataMerger
     }
 
     /**
-     * A schema without the `"type": null` it and the schemas inside it hold, and the dotted path of each one removed.
+     * A schema without the `"type": null` it and the schemas inside it hold, and the dotted path of each one removed,
+     * with whether the schema it merges into keeps a type. The items of `anyOf` and `oneOf` replace the list as a whole
+     * (rule 2): they keep none.
      *
      * @param  array<array-key, mixed>  $schema
-     * @param  list<string>  $found
+     * @param  mixed  $current  the schema of the block at the same place, if any
+     * @param  array<string, bool>  $found
      * @return array<array-key, mixed>
      */
-    private static function withoutNullTypes(array $schema, string $path, array &$found): array
+    private static function withoutNullTypes(array $schema, mixed $current, string $path, array &$found): array
     {
+        $current = self::isMap($current) ? $current : [];
+
         if (array_key_exists('type', $schema) && $schema['type'] === null) {
             unset($schema['type']);
-            $found[] = $path;
+            $found[$path] = ($current['type'] ?? null) !== null;
         }
 
         foreach (self::NESTED_SCHEMAS as $keyword => $shape) {
@@ -235,15 +246,18 @@ final class MetadataMerger
 
             if ($shape === 'schema') {
                 if (! array_is_list($nested)) {
-                    $schema[$keyword] = self::withoutNullTypes($nested, $path.'.'.$keyword, $found);
+                    $schema[$keyword] = self::withoutNullTypes($nested, $current[$keyword] ?? null, $path.'.'.$keyword, $found);
                 }
 
                 continue;
             }
 
+            // A list of schemas replaces the one of the block: nothing to keep from it.
+            $currentItems = array_is_list($nested) || ! is_array($current[$keyword] ?? null) ? [] : $current[$keyword];
+
             foreach ($nested as $key => $item) {
                 if (self::isMap($item)) {
-                    $nested[$key] = self::withoutNullTypes($item, $path.'.'.$keyword.'.'.$key, $found);
+                    $nested[$key] = self::withoutNullTypes($item, $currentItems[$key] ?? null, $path.'.'.$keyword.'.'.$key, $found);
                 }
             }
 

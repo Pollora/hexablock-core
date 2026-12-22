@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Pollora\HexaBlock\Core\Blocks;
 use Pollora\HexaBlock\Core\Domain\ThemeJson\BlockThemeJson;
 use Pollora\HexaBlock\Core\Infrastructure\WordPress\ThemeJsonDefaultsHooks;
 use Pollora\HexaBlock\Core\Infrastructure\WordPress\WordPressThemeJsonSchema;
@@ -469,5 +470,48 @@ it('reports nothing for a valid variation of a style the block.json of the block
             ->and((new WordPressThemeJsonSchema)->leftOut('hexablock/shape', 3, [], ['variations' => ['outline' => ['nope' => 'x']]]))->toBe(['styles.variations.outline.nope']);
     } finally {
         unregister_block_type('hexablock/shape');
+    }
+});
+
+it('does not check a variation whose style an override took out of the block.json: the merged metadata no longer has it', function (): void {
+    // with_clean_blocks() comes from MetadataMergeTest: Blocks starts without overrides and gets back its own after.
+    with_clean_blocks(function (): void {
+        Blocks::extend('hexablock/styled')->removeStyle('outline');
+        $warnings = [];
+        set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+            $warnings[] = $message;
+
+            return true;
+        }, E_USER_WARNING);
+
+        try {
+            register_block_type(theme_json_fixtures('blocks/styled'));
+            $styles = WP_Block_Type_Registry::get_instance()->get_registered('hexablock/styled')?->styles;
+            WP_Theme_JSON_Resolver::get_merged_data();
+        } finally {
+            restore_error_handler();
+            unregister_block_type('hexablock/styled');
+        }
+
+        // The theme.json of the block still has variations.outline.nope: reported when the style is there (test above).
+        expect($styles)->toBe([])
+            ->and($warnings)->toBe([]);
+    });
+});
+
+it('cannot check variations that all have a number as name: WordPress reads them as a list and keeps them unchecked', function (): void {
+    // A name no other test registers: WordPress keeps the style variations of a block name for the request.
+    register_block_type('hexablock/numbered', ['title' => 'Numbered', 'styles' => [['name' => '1', 'label' => 'One'], ['name' => 'outline', 'label' => 'Outline']]]);
+
+    try {
+        $schema = new WordPressThemeJsonSchema;
+
+        // The JSON of a file: {"1": ...} decodes to a key 1.
+        expect($schema->leftOut('hexablock/numbered', 3, [], ['variations' => json_decode('{"1": {"nope": "x"}}', true)]))->toBe([])
+            // With a name that is not a number beside it, WordPress checks them all, "1" included.
+            ->and($schema->leftOut('hexablock/numbered', 3, [], ['variations' => json_decode('{"1": {"nope": "x", "color": {"text": "#000"}}, "outline": {"nope": "x"}}', true)]))
+            ->toBe(['styles.variations.1.nope', 'styles.variations.outline.nope']);
+    } finally {
+        unregister_block_type('hexablock/numbered');
     }
 });
