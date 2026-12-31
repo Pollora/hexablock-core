@@ -25,6 +25,15 @@ final readonly class BlockAssetOverrides
     public function __construct(private OverrideResolver $resolver) {}
 
     /**
+     * Forgets the folders of the active theme the resolver read: after a switch of theme or of site, the next block
+     * registered gets the overrides of the new theme.
+     */
+    public function forgetThemes(): void
+    {
+        $this->resolver->forgetThemes();
+    }
+
+    /**
      * The overrides of a block, from its metadata as WordPress read it from its `block.json` (with its `name` and the
      * `file` it was read from). A block of WordPress itself (`core/*`) is left alone: WordPress may load its styles from
      * one shared stylesheet, which a file cannot replace.

@@ -212,6 +212,16 @@ final class OverrideResolver
     }
 
     /**
+     * Forgets the folders of the active theme and its parent, read once per request: call it after a switch of theme
+     * or of site (multisite) during the request, so that the next lookup reads them again. What the chain found is
+     * kept, here and in the cache: it is stored by directory, so a theme switched back to finds it again.
+     */
+    public function forgetThemes(): void
+    {
+        $this->themeLocations = null;
+    }
+
+    /**
      * @return list<OverrideLocation>
      */
     private function themeLocations(): array

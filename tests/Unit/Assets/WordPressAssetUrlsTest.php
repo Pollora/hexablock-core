@@ -154,3 +154,31 @@ it('reads the directories of WordPress again after a flush', function (): void {
 
     expect($urls->url($file)?->url)->toBe('https://cdn.test/parent/hexablock/asset-card/editor.css');
 });
+
+it('serves a file of a theme in a theme directory registered under the WordPress directory, from the URL of the theme', function (): void {
+    // register_theme_directory(ABSPATH.'themes'): get_theme_root_uri() gives it a URL of the WordPress directory.
+    $urls = bedrock_urls();
+    Functions\when('get_stylesheet_directory')->justReturn(bedrock('web/wp/themes/acme'));
+    Functions\when('get_stylesheet_directory_uri')->justReturn('https://themes.example.test/acme');
+
+    expect($urls->url(bedrock('web/wp/themes/acme/hexablock/asset-card/style.css'))?->url)->toBe('https://themes.example.test/acme/hexablock/asset-card/style.css');
+});
+
+it('serves a file of a theme WordPress gives no URL from the directory its link leads to, not from the URL of the theme', function (): void {
+    // A theme directory registered outside WordPress, whose theme folder is a link into the content directory:
+    // get_theme_root_uri() has no URL for it and gives its path.
+    $directory = sys_get_temp_dir().'/hexablock-themes-'.bin2hex(random_bytes(4));
+    mkdir($directory);
+    symlink(bedrock('web/app/themes/child'), $directory.'/acme');
+
+    try {
+        $urls = bedrock_urls();
+        Functions\when('get_stylesheet_directory')->justReturn($directory.'/acme');
+        Functions\when('get_stylesheet_directory_uri')->justReturn($directory.'/acme');
+
+        expect($urls->url($directory.'/acme/hexablock/asset-card/style.css')?->url)->toBe('https://example.test/app/themes/child/hexablock/asset-card/style.css');
+    } finally {
+        unlink($directory.'/acme');
+        rmdir($directory);
+    }
+});

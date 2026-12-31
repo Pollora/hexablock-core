@@ -33,8 +33,9 @@ function integration_assets(string $path = ''): string
  * @param  bool  $served  whether the theme sits where WordPress serves it: a fixture is then linked into the themes
  *                        folder for the time of the test; otherwise it stays where it is, outside WordPress (Pollora)
  * @param  int  $instances  how many sets of hooks are registered (a plugin and a theme may each register theirs)
+ * @param  list<ViteBuild>|null  $otherVite  the Vite builds of the sets after the first, when they differ from its own
  */
-function with_asset_card(string $theme, string $themeUrl, Closure $test, ?array $fields = null, array $vite = [], ?Closure $configure = null, bool $served = true, int $instances = 1): void
+function with_asset_card(string $theme, string $themeUrl, Closure $test, ?array $fields = null, array $vite = [], ?Closure $configure = null, bool $served = true, int $instances = 1, ?array $otherVite = null): void
 {
     $link = null;
 
@@ -78,7 +79,7 @@ function with_asset_card(string $theme, string $themeUrl, Closure $test, ?array 
     $hooks = [];
 
     for ($i = 0; $i < $instances; $i++) {
-        $hooks[] = BlockAssetHooksFactory::create($resolver, vite: $vite);
+        $hooks[] = BlockAssetHooksFactory::create($resolver, vite: $i === 0 ? $vite : ($otherVite ?? $vite));
         end($hooks)->register();
     }
 
@@ -337,6 +338,73 @@ it('loads the override once when two sets of hooks are registered', function ():
     }, ['editorStyle' => ['wp-components', 'file:./editor.css']], instances: 2);
 });
 
+it('keeps the dependencies of an overridden view.js when two sets of hooks are registered', function (): void {
+    with_asset_card(integration_assets('module-theme'), 'https://example.test/module-theme', function (WP_Block_Type|false $block): void {
+        $site = site_assets();
+        $imports = array_keys(json_decode(trim(strip_tags($site['imports'])), true)['imports'] ?? []);
+
+        expect($block->view_script_module_ids ?? null)->toBe([ASSET_CARD_MODULE])
+            ->and($site['modules'])->toContain('https://example.test/module-theme/hexablock/asset-card/view.js?ver=')
+            // Those of build/view.asset.php, next to the view script of the block the override replaces.
+            ->and($imports)->toContain('@wordpress/a11y');
+    }, ['viewScriptModule' => 'file:./build/view.js'], instances: 2);
+});
+
+it('serves the override from the theme\'s Vite build when a plugin registered its hooks first, with the dependencies of the block\'s file', function (): void {
+    $build = new ViteBuild(integration_assets('vite'), 'https://example.test/vite-theme');
+
+    // WordPress loads the plugins before the theme: the plugin's set (no build) reads the block first, the theme's set
+    // (its Vite build) last.
+    with_asset_card(integration_assets('vite'), 'https://example.test/vite-theme', function (WP_Block_Type|false $block): void {
+        $site = site_assets();
+
+        expect($block->style_handles ?? null)->toBe([ASSET_CARD_STYLE])
+            ->and(wp_styles()->registered[ASSET_CARD_STYLE]->src ?? null)->toBe('https://example.test/vite-theme/build/assets/style-4f2a9c.css')
+            ->and($site['modules'])->toContain('src="https://example.test/vite-theme/build/assets/view-9c1d2e.js"')
+            // build/view.asset.php, next to the view script of the block, which the plugin's set read.
+            ->and(array_keys(json_decode(trim(strip_tags($site['imports'])), true)['imports'] ?? []))->toContain('@wordpress/a11y')
+            // The stylesheets the built view script imports, from the theme's set.
+            ->and($site['styles'])->toContain('https://example.test/vite-theme/build/assets/view-5e6f70.css');
+    }, ['viewScriptModule' => 'file:./build/view.js'], vite: [], instances: 2, otherVite: [$build]);
+});
+
+it('keeps the override of the plugin\'s set, and says so in debug mode, when the theme\'s set cannot serve it', function (): void {
+    $theme = integration_assets('vite-unbuilt');
+
+    // The plugin's set serves the plain file; the theme's set, last, has a Vite build that is not built yet.
+    $warnings = hexablock_warnings(fn () => with_asset_card($theme, 'https://example.test/vite-unbuilt', function (): void {
+        expect(wp_styles()->registered[ASSET_CARD_STYLE]->src ?? null)->toBe('https://example.test/vite-unbuilt/hexablock/asset-card/style.css');
+    }, vite: [], instances: 2, otherVite: [new ViteBuild($theme, 'https://example.test/vite-unbuilt')]));
+
+    expect_debug_warning($warnings, '~^HexaBlock: .+/vite-unbuilt/hexablock/asset-card/style\.css belongs to the Vite build .+has no manifest.+ The override an earlier set of hooks registered stays\.$~');
+
+    if (WP_DEBUG) {
+        expect(implode("\n", $warnings))->not->toContain('The block keeps its own file');
+    }
+});
+
+it('serves the file of the last set of hooks when two sets use resolvers that find different files', function (): void {
+    // The theme's set looks in a directory of its own (another override folder), and registers last.
+    $directory = WP_CONTENT_DIR.'/hexablock-pr-directory';
+    mkdir($directory.'/asset-card', recursive: true);
+    copy(integration_assets('theme/hexablock/asset-card/style.css'), $directory.'/asset-card/style.css');
+    $theme = null;
+
+    try {
+        with_asset_card(integration_assets('theme'), 'https://example.test/theme', function (): void {
+            expect(wp_styles()->registered[ASSET_CARD_STYLE]->src ?? null)->toBe(content_url('hexablock-pr-directory/asset-card/style.css'));
+        }, configure: function () use ($directory, &$theme): void {
+            $theme = BlockAssetHooksFactory::create(OverrideResolverFactory::create(themeDirectory: 'none')->addDirectory($directory));
+            $theme->register();
+        });
+    } finally {
+        $theme?->unregister();
+        unlink($directory.'/asset-card/style.css');
+        rmdir($directory.'/asset-card');
+        rmdir($directory);
+    }
+});
+
 it('does not load an overridden view.js as a module next to the block\'s classic view script, with a warning', function (): void {
     $warnings = hexablock_warnings(fn () => with_asset_card(integration_assets('module-theme'), 'https://example.test/module-theme', function (WP_Block_Type|false $block): void {
         expect($block->view_script_handles ?? null)->toBe(['hexablock-asset-card-view-script'])
@@ -566,3 +634,173 @@ it('serves the override from a Vite build, from its dev server while it runs, an
         expect_debug_warning($warnings, '~^HexaBlock: .+/'.$theme.'/hexablock/asset-card/style\.css belongs to the Vite build .+'.$problem.'~');
     }
 });
+
+/**
+ * Makes the theme of the given slug, in a theme directory registered with register_theme_directory(), the active theme
+ * (and its own parent) for the time of the test, as WordPress reads it from the options.
+ */
+function with_registered_theme(string $root, string $slug, Closure $test): void
+{
+    register_theme_directory($root);
+
+    $theme = static fn (): string => $slug;
+    $themeRoot = static fn (): string => $root;
+
+    foreach (['stylesheet', 'template'] as $option) {
+        add_filter('pre_option_'.$option, $theme);
+        add_filter('pre_option_'.$option.'_root', $themeRoot);
+    }
+
+    try {
+        $test();
+    } finally {
+        foreach (['stylesheet', 'template'] as $option) {
+            remove_filter('pre_option_'.$option, $theme);
+            remove_filter('pre_option_'.$option.'_root', $themeRoot);
+        }
+
+        $GLOBALS['wp_theme_directories'] = array_values(array_diff($GLOBALS['wp_theme_directories'], [$root]));
+    }
+}
+
+it('serves the override of a theme in a theme directory registered under the WordPress directory', function (): void {
+    $root = ABSPATH.'hexablock-pr-themes';
+
+    with_link(integration_assets(), $root, function () use ($root): void {
+        with_registered_theme($root, 'theme', function (): void {
+            $url = get_stylesheet_directory_uri();
+
+            // The URL WordPress gives a theme directory under the WordPress directory and outside the content directory.
+            expect($url)->toBe(site_url('hexablock-pr-themes/theme'));
+
+            with_asset_card(get_stylesheet_directory(), $url, function () use ($url): void {
+                expect(wp_styles()->registered[ASSET_CARD_STYLE]->src ?? null)->toBe($url.'/hexablock/asset-card/style.css');
+            }, served: false);
+        });
+    });
+});
+
+it('keeps the file of the block, with a warning, for a theme in a theme directory WordPress gives no URL', function (bool $filtered): void {
+    // The fixtures sit outside the WordPress, content and plugins directories: get_theme_root_uri() gives the path,
+    // unless a callback gives a URL (Pollora gives the themes folder of the content directory, which serves nothing).
+    $root = integration_assets();
+    $uri = static fn (): string => content_url('themes');
+    $filtered && add_filter('theme_root_uri', $uri);
+
+    try {
+        with_registered_theme($root, 'theme', function () use ($root, $filtered): void {
+            expect(str_starts_with(get_stylesheet_directory_uri(), 'http'))->toBe($filtered);
+
+            $warnings = hexablock_warnings(fn () => with_asset_card(get_stylesheet_directory(), get_stylesheet_directory_uri(), function (): void {
+                expect(wp_styles()->registered[ASSET_CARD_STYLE] ?? null)->toBeNull()
+                    ->and(wp_styles()->registered['hexablock-asset-card-style']->src ?? '')->toEndWith('blocks/asset-card/style.css');
+            }, served: false));
+
+            expect_debug_warning($warnings, '~^HexaBlock: no URL for '.preg_quote(wp_normalize_path($root), '~').'/theme/hexablock/asset-card/style\.css.+register_theme_directory\(\)~');
+        });
+    } finally {
+        remove_filter('theme_root_uri', $uri);
+    }
+})->with(['without a callback' => false, 'with a theme_root_uri callback' => true]);
+
+it('serves a file of a theme WordPress gives no URL from the content directory its folder links to', function (): void {
+    // A theme directory registered outside WordPress, whose theme folder is a link to a folder of the content directory.
+    $real = WP_CONTENT_DIR.'/hexablock-pr-real';
+    $root = sys_get_temp_dir().'/hexablock-pr-themes-'.bin2hex(random_bytes(4));
+    mkdir($real.'/hexablock/asset-card', recursive: true);
+    copy(integration_assets('theme/hexablock/asset-card/style.css'), $real.'/hexablock/asset-card/style.css');
+    mkdir($root);
+
+    try {
+        with_link($real, $root.'/acme', function () use ($root): void {
+            with_registered_theme($root, 'acme', function (): void {
+                with_asset_card(get_stylesheet_directory(), get_stylesheet_directory_uri(), function (): void {
+                    // Not the path get_theme_root_uri() gives as the URL of the theme.
+                    expect(wp_styles()->registered[ASSET_CARD_STYLE]->src ?? null)->toBe(content_url('hexablock-pr-real/hexablock/asset-card/style.css'));
+                }, served: false);
+            });
+        });
+    } finally {
+        unlink($real.'/hexablock/asset-card/style.css');
+        rmdir($real.'/hexablock/asset-card');
+        rmdir($real.'/hexablock');
+        rmdir($real);
+        rmdir($root);
+    }
+});
+
+it('serves the files of the new theme to a block registered after a switch of theme or of site', function (string $action): void {
+    $root = WP_CONTENT_DIR.'/themes';
+    $active = 'hexablock-pr-first';
+    $theme = static function () use (&$active): string {
+        return $active;
+    };
+    $themeRoot = static fn (): string => $root;
+
+    with_link(integration_assets('theme'), $root.'/hexablock-pr-first', function () use ($root, &$active, $theme, $themeRoot, $action): void {
+        with_link(integration_assets('bedrock/web/app/themes/child'), $root.'/hexablock-pr-second', function () use ($root, &$active, $theme, $themeRoot, $action): void {
+            foreach (['stylesheet', 'template'] as $option) {
+                add_filter('pre_option_'.$option, $theme);
+                add_filter('pre_option_'.$option.'_root', $themeRoot);
+            }
+
+            // Each theme is served from a URL of its own (a site of its own), not from that of the content directory:
+            // a URL read before the switch would be wrong after it.
+            $themeUrl = static function () use (&$active): string {
+                return 'https://'.$active.'.example.test';
+            };
+            add_filter('stylesheet_directory_uri', $themeUrl);
+            add_filter('template_directory_uri', $themeUrl);
+
+            $resolver = OverrideResolverFactory::create();
+            $resolver->flush();
+            $hooks = BlockAssetHooksFactory::create($resolver);
+            $hooks->register();
+            $register = static function (): string {
+                if (WP_Block_Type_Registry::get_instance()->is_registered('hexablock/asset-card')) {
+                    unregister_block_type('hexablock/asset-card');
+                }
+
+                register_block_type(integration_assets('plugin/blocks/asset-card'));
+
+                return wp_styles()->registered[ASSET_CARD_STYLE]->src ?? '';
+            };
+
+            try {
+                expect($register())->toBe('https://hexablock-pr-first.example.test/hexablock/asset-card/style.css');
+
+                // What switch_theme() fires once the options hold the new theme, or switch_to_blog() once it is on a
+                // site whose theme is another. The site of the suite is a single site: the theme of the other site is
+                // given by the options, and the hook carries the current site (WordPress fires it for that one too,
+                // and a site that does not exist would leave the roles of the suite empty).
+                $active = 'hexablock-pr-second';
+                do_action($action, ...($action === 'switch_theme'
+                    ? ['hexablock-pr-second', wp_get_theme('hexablock-pr-second', $root), wp_get_theme('hexablock-pr-first', $root)]
+                    : [get_current_blog_id(), get_current_blog_id(), 'switch']));
+
+                expect($register())->toBe('https://hexablock-pr-second.example.test/hexablock/asset-card/style.css');
+            } finally {
+                $hooks->unregister();
+                unregister_block_type('hexablock/asset-card');
+
+                foreach ([ASSET_CARD_STYLE, ASSET_CARD_EDITOR_STYLE, 'hexablock-asset-card-style', 'hexablock-asset-card-editor-style-2'] as $handle) {
+                    wp_deregister_style($handle);
+                }
+
+                foreach ([ASSET_CARD_MODULE, 'hexablock-asset-card-view-script-module'] as $module) {
+                    wp_deregister_script_module($module);
+                }
+
+                $resolver->flush();
+
+                foreach (['stylesheet', 'template'] as $option) {
+                    remove_filter('pre_option_'.$option, $theme);
+                    remove_filter('pre_option_'.$option.'_root', $themeRoot);
+                }
+
+                remove_filter('stylesheet_directory_uri', $themeUrl);
+                remove_filter('template_directory_uri', $themeUrl);
+            }
+        });
+    });
+})->with(['switch_theme', 'switch_blog']);

@@ -14,11 +14,15 @@ use Pollora\HexaBlock\Core\Domain\Contracts\Hooks;
 use Pollora\HexaBlock\Core\Domain\Contracts\ThemeDirectories;
 use Pollora\HexaBlock\Core\Domain\Contracts\WordPressRuntime;
 use Pollora\HexaBlock\Core\Domain\Exceptions\UnavailableAssetBuildException;
+use Pollora\HexaBlock\Core\Domain\Override\OverridableBlock;
+use Pollora\HexaBlock\Core\Domain\Override\OverrideLayer;
 use Pollora\HexaBlock\Core\Domain\WordPressVersion;
 use Pollora\HexaBlock\Core\Infrastructure\Assets\BlockAssetHooksFactory;
 use Pollora\HexaBlock\Core\Infrastructure\Assets\ViteBuild;
 use Pollora\HexaBlock\Core\Infrastructure\Filesystem\LocalFiles;
+use Pollora\HexaBlock\Core\Infrastructure\View\PhpViewRenderer;
 use Pollora\HexaBlock\Core\Infrastructure\WordPress\BlockAssetHooks;
+use Pollora\HexaBlock\Core\Infrastructure\WordPress\WordPressAssetUrls;
 
 function assets_fixture(string $path = ''): string
 {
@@ -137,12 +141,16 @@ it('hooks into WordPress after the metadata merge, and out again', function (): 
     $hooks->register();
 
     expect(has_filter('block_type_metadata', [$hooks, 'filter']))->toBe(BlockAssetHooks::PRIORITY)
-        ->and(has_filter('render_block', [$hooks, 'enqueueDependencies']))->toBe(10);
+        ->and(has_filter('render_block', [$hooks, 'enqueueDependencies']))->toBe(10)
+        ->and(has_action('switch_theme', [$hooks, 'forgetThemes']))->toBe(10)
+        ->and(has_action('switch_blog', [$hooks, 'forgetThemes']))->toBe(10);
 
     $hooks->unregister();
 
     expect(has_filter('block_type_metadata', [$hooks, 'filter']))->toBeFalse()
-        ->and(has_filter('render_block', [$hooks, 'enqueueDependencies']))->toBeFalse();
+        ->and(has_filter('render_block', [$hooks, 'enqueueDependencies']))->toBeFalse()
+        ->and(has_action('switch_theme', [$hooks, 'forgetThemes']))->toBeFalse()
+        ->and(has_action('switch_blog', [$hooks, 'forgetThemes']))->toBeFalse();
 });
 
 it('makes the entries of block.json the overrides stand for name their handles, and keeps the others', function (): void {
@@ -417,4 +425,209 @@ it('serves an override from a Vite build given to the factory, and no plain file
 
     expect($metadata['style'] ?? null)->toBe(STYLE_HANDLE)
         ->and($metadata['editorStyle'] ?? null)->toBe(['wp-components', 'file:./editor.css']);
+});
+
+it('registers the module of a later set of hooks with the dependencies of the block\'s file the first set read', function (): void {
+    stub_asset_functions('wp_register_script_module');
+    $registered = [];
+    Functions\when('wp_register_script_module')->alias(static function (string $id, string $src, array $dependencies) use (&$registered): void {
+        $registered[] = [$src, $dependencies];
+    });
+
+    $metadata = asset_card_metadata(['viewScriptModule' => ['@wordpress/interactivity', 'file:./build/view.js']]);
+    // A plugin registers its hooks first, the theme (with another source of URLs) last.
+    $first = block_asset_hooks(served_from_theme(...), theme: 'module-theme')->filter($metadata);
+    $second = block_asset_hooks(fn (string $path): AssetUrl => new AssetUrl('https://build.test/'.basename($path)), theme: 'module-theme')->filter($first);
+
+    expect($second)->toBe($first)
+        ->and($second['viewScriptModule'] ?? null)->toBe(['@wordpress/interactivity', MODULE_ID])
+        // The dependencies of build/view.asset.php, next to the view script of the block, both times; the URL of the last set.
+        ->and($registered)->toBe([
+            ['https://example.test/theme/view.js', ['@wordpress/a11y']],
+            ['https://build.test/view.js', ['@wordpress/a11y']],
+        ]);
+});
+
+it('does not take a later set\'s module for a classic view script when the field names the override only', function (): void {
+    stub_asset_functions('wp_register_script_module', 'wp_trigger_error');
+    Functions\expect('wp_register_script_module')->twice();
+    Functions\expect('wp_trigger_error')->never();
+
+    $metadata = asset_card_metadata(['viewScript' => 'file:./view.js']);
+    $first = block_asset_hooks(served_from_theme(...), theme: 'module-theme')->filter($metadata);
+    block_asset_hooks(served_from_theme(...), theme: 'module-theme')->filter($first);
+});
+
+it('gets the overrides and the URLs of the new theme after a switch of theme or of site', function (): void {
+    stub_asset_functions('wp_register_style');
+    $stylesheet = bedrock_theme('child');
+    $url = 'https://a.test';
+    Functions\when('wp_normalize_path')->alias(static fn (string $path): string => $path);
+    Functions\when('get_stylesheet_directory')->alias(static function () use (&$stylesheet): string {
+        return $stylesheet;
+    });
+    Functions\when('get_template_directory')->justReturn(bedrock_theme('parent'));
+    Functions\when('get_stylesheet_directory_uri')->alias(static function () use (&$stylesheet, &$url): string {
+        return $url.'/'.basename($stylesheet);
+    });
+    Functions\when('get_template_directory_uri')->alias(static function () use (&$url): string {
+        return $url.'/parent';
+    });
+    Functions\when('plugins_url')->justReturn('https://example.test/app/plugins');
+    Functions\when('content_url')->justReturn('https://example.test/app');
+    Functions\when('site_url')->justReturn('https://example.test/wp');
+
+    $registered = [];
+    Functions\when('wp_register_style')->alias(static function (string $handle, string $src) use (&$registered): bool {
+        $registered[$handle] = $src;
+
+        return true;
+    });
+
+    $themes = new class implements ThemeDirectories
+    {
+        public function stylesheet(): string
+        {
+            return get_stylesheet_directory();
+        }
+
+        public function template(): string
+        {
+            return get_template_directory();
+        }
+    };
+    $passThrough = new class implements Hooks
+    {
+        public function filter(string $name, mixed $value, mixed ...$arguments): mixed
+        {
+            return $value;
+        }
+    };
+    // Built without the factory: the hooks flush the sources of their chain that keep what they read.
+    $hooks = new BlockAssetHooks(
+        new BlockAssetOverrides(new OverrideResolver($themes, new LocalFiles, $passThrough, new ViewRendererRegistry([]))),
+        new AssetUrlChain([new WordPressAssetUrls], $passThrough),
+    );
+    $metadata = asset_card_metadata(['viewScriptModule' => null]);
+
+    $hooks->filter($metadata);
+
+    expect($registered)->toBe([
+        STYLE_HANDLE => 'https://a.test/child/hexablock/asset-card/style.css',
+        EDITOR_STYLE_HANDLE => 'https://a.test/parent/hexablock/asset-card/editor.css',
+    ]);
+
+    // The parent theme becomes the active theme, served from another URL (another site).
+    $stylesheet = bedrock_theme('parent');
+    $url = 'https://b.test';
+    $registered = [];
+    $hooks->forgetThemes();
+    $hooks->filter($metadata);
+
+    expect($registered)->toBe([EDITOR_STYLE_HANDLE => 'https://b.test/parent/hexablock/asset-card/editor.css']);
+});
+
+function bedrock_theme(string $name): string
+{
+    return assets_fixture('bedrock/web/app/themes/'.$name);
+}
+
+it('registers the stylesheets of the last set of hooks that reads the block, without warning again', function (): void {
+    stub_asset_functions('wp_register_style', 'wp_trigger_error');
+    $registered = [];
+    Functions\when('wp_register_style')->alias(static function (string $handle, string $src) use (&$registered): bool {
+        $registered[] = [$handle, $src];
+
+        return true;
+    });
+    Functions\expect('wp_trigger_error')->never();
+
+    $first = block_asset_hooks(served_from_theme(...))->filter(asset_card_metadata());
+    $second = block_asset_hooks(fn (string $path): AssetUrl => new AssetUrl('https://other.test/'.basename($path)))->filter($first);
+
+    expect($second)->toBe($first)
+        ->and($registered)->toBe([
+            [STYLE_HANDLE, 'https://example.test/theme/style.css'],
+            [EDITOR_STYLE_HANDLE, 'https://example.test/theme/editor.css'],
+            [STYLE_HANDLE, 'https://other.test/style.css'],
+            [EDITOR_STYLE_HANDLE, 'https://other.test/editor.css'],
+        ]);
+});
+
+it('makes a resolver shared with the views find the views of the theme of the site switched to', function (): void {
+    stub_asset_functions();
+    $override = dirname(__DIR__, 2).'/Fixtures/override';
+    $themes = new class($override.'/parent') implements ThemeDirectories
+    {
+        public function __construct(public string $active) {}
+
+        public function stylesheet(): string
+        {
+            return $this->active;
+        }
+
+        public function template(): string
+        {
+            return $this->active;
+        }
+    };
+    $passThrough = new class implements Hooks
+    {
+        public function filter(string $name, mixed $value, mixed ...$arguments): mixed
+        {
+            return $value;
+        }
+    };
+    $resolver = new OverrideResolver($themes, new LocalFiles, $passThrough, new ViewRendererRegistry(['php' => new PhpViewRenderer]));
+    $hooks = new BlockAssetHooks(new BlockAssetOverrides($resolver), new AssetUrlChain([], $passThrough));
+    $card = new OverridableBlock('hexablock/card', $override.'/blocks/card');
+
+    expect($resolver->resolve($card, OverrideLayer::View)?->path)->toBe($override.'/parent/hexablock/card/render.php');
+
+    // switch_to_blog() to a site whose theme is another: what WordPress renders there is that theme's.
+    $themes->active = $override.'/child';
+    $hooks->forgetThemes();
+
+    expect($resolver->resolve($card, OverrideLayer::View)?->path)->toBe($override.'/child/hexablock/card/render.php');
+});
+
+it('says the override of an earlier set of hooks stays when a later set cannot serve it', function (): void {
+    stub_asset_functions('wp_trigger_error');
+    $warnings = [];
+    Functions\when('wp_trigger_error')->alias(static function (string $function, string $message) use (&$warnings): void {
+        $warnings[] = $message;
+    });
+
+    $first = block_asset_hooks(served_from_theme(...))->filter(asset_card_metadata());
+    // The later set (a theme whose build has no manifest yet) has no URL for any file.
+    $second = block_asset_hooks(fn (): ?AssetUrl => null)->filter($first);
+
+    expect($second)->toBe($first)
+        ->and($warnings)->toHaveCount(3);
+
+    foreach ($warnings as $warning) {
+        expect($warning)->toMatch('~^HexaBlock: no URL for .+ The override an earlier set of hooks registered stays\.$~');
+    }
+});
+
+it('forgets the scripts and stylesheets an earlier registration of the block needed when its view script is not overridden again', function (): void {
+    stub_asset_functions('wp_enqueue_script', 'wp_enqueue_style');
+    $vite = true;
+    $hooks = block_asset_hooks(static function (string $path) use (&$vite): ?AssetUrl {
+        if (! str_ends_with($path, '.js')) {
+            return served_from_theme($path);
+        }
+
+        return $vite ? new AssetUrl('https://example.test/build/view.js', scripts: ['wp-dom-ready'], styles: ['https://example.test/build/view.css']) : null;
+    });
+    $hooks->filter(asset_card_metadata());
+
+    // The block is registered again in the request (unregistered, then registered), and its view script gets no URL.
+    $vite = false;
+    $hooks->filter(asset_card_metadata());
+
+    Functions\expect('wp_enqueue_script')->never();
+    Functions\expect('wp_enqueue_style')->never();
+
+    $hooks->enqueueDependencies('<div></div>', ['blockName' => 'hexablock/asset-card']);
 });

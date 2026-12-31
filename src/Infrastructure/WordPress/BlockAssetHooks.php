@@ -35,11 +35,29 @@ final class BlockAssetHooks
 {
     public const int PRIORITY = 20;
 
-    /** @var array<string, list<non-empty-string>> the classic scripts the overridden view script of each block needs */
-    private array $scripts = [];
+    /**
+     * The classic scripts the overridden view script of each block needs. Shared by every set of hooks: the last set
+     * that registers the module of a block says what it needs.
+     *
+     * @var array<string, list<non-empty-string>>
+     */
+    private static array $scripts = [];
 
-    /** @var array<string, list<string>> the handles of the stylesheets the overridden view script of each block imports */
-    private array $styles = [];
+    /**
+     * The handles of the stylesheets the overridden view script of each block imports, shared as `$scripts`.
+     *
+     * @var array<string, list<string>>
+     */
+    private static array $styles = [];
+
+    /**
+     * The file of the block each field named before a set of hooks put the override there (`build/view.js`), by
+     * block, field and `block.json`: shared by every set of hooks of this copy of the engine, so that a later set
+     * still finds it in a field that names the handle of the override only.
+     *
+     * @var array<string, string|null>
+     */
+    private static array $originals = [];
 
     public function __construct(
         public readonly BlockAssetOverrides $overrides,
@@ -54,12 +72,28 @@ final class BlockAssetHooks
     {
         add_filter('block_type_metadata', [$this, 'filter'], self::PRIORITY);
         add_filter('render_block', [$this, 'enqueueDependencies'], 10, 2);
+        add_action('switch_theme', [$this, 'forgetThemes'], 10, 0);
+        add_action('switch_blog', [$this, 'forgetThemes'], 10, 0);
     }
 
     public function unregister(): void
     {
         remove_filter('block_type_metadata', [$this, 'filter'], self::PRIORITY);
         remove_filter('render_block', [$this, 'enqueueDependencies'], 10);
+        remove_action('switch_theme', [$this, 'forgetThemes'], 10);
+        remove_action('switch_blog', [$this, 'forgetThemes'], 10);
+    }
+
+    /**
+     * The callback of `switch_theme` and `switch_blog`: the folders of the active theme, which the override chain and
+     * the sources of URLs read once, are read again for the next block registered in the request. The resolver may be
+     * shared with the views: a view rendered after a switch to another site (`switch_to_blog()`) is then the one of
+     * that site's theme, as WordPress renders the templates of the site switched to.
+     */
+    public function forgetThemes(): void
+    {
+        $this->overrides->forgetThemes();
+        $this->urls->flush();
     }
 
     /**
@@ -85,6 +119,15 @@ final class BlockAssetHooks
             return $metadata;
         }
 
+        $name = $metadata['name'] ?? null;
+
+        // The first set of hooks to read a block in this registration (the field does not name the override yet)
+        // forgets what an earlier registration of the block in the request needed: the module registered below says
+        // it again, and a block whose view script is not overridden this time needs nothing.
+        if (is_string($name) && ! self::holds($metadata[BlockAssetField::ViewScriptModule->value] ?? null, self::handle($name, BlockAssetField::ViewScriptModule))) {
+            unset(self::$scripts[$name], self::$styles[$name]);
+        }
+
         try {
             $overrides = $this->overrides->find($metadata);
         } catch (InvalidOverrideFilterResultException $exception) {
@@ -94,12 +137,28 @@ final class BlockAssetHooks
         }
 
         foreach ($overrides as $override) {
-            if ($override->field === BlockAssetField::ViewScriptModule && self::loadsViewAsClassicScript($metadata)) {
+            $handle = self::handle($override->block, $override->field);
+            $value = $metadata[$override->field->value] ?? null;
+            $key = $override->block."\0".$override->field->value."\0".(is_string($metadata['file'] ?? null) ? $metadata['file'] : '');
+
+            // Another set of hooks (a plugin and a theme may each register theirs) may have put the override in the
+            // field already: the field no longer names the block's own file, so the file the first set read is used,
+            // and its view.asset.php still gives the dependencies. The handle is registered again with the URL this
+            // set gives: the last set wins, as the theme, loaded after the plugins, registers its hooks last.
+            $taken = self::holds($value, $handle);
+
+            if (! $taken) {
+                self::$originals[$key] = $override->field->fileIn($value);
+            }
+
+            $original = $taken ? (self::$originals[$key] ?? null) : $override->field->fileIn($value);
+
+            if ($override->field === BlockAssetField::ViewScriptModule && self::loadsViewAsClassicScript($metadata, $original)) {
                 self::warn(sprintf(
                     '%s overrides the view.js of the block "%s", which loads it as a classic script ("viewScript" or "script"), not as a script module: the override is not loaded, or both would run.',
                     $override->file->path,
                     $override->block,
-                ));
+                ), $taken);
 
                 continue;
             }
@@ -107,27 +166,25 @@ final class BlockAssetHooks
             try {
                 $asset = $this->urls->url($override->file->path, $override->block);
             } catch (InvalidOverrideFilterResultException|UnavailableAssetBuildException $exception) {
-                self::warn($exception->getMessage());
+                self::warn($exception->getMessage(), $taken);
 
                 continue;
             }
 
             if (! $asset instanceof AssetUrl) {
                 self::warn(sprintf(
-                    'no URL for %s, which overrides the "%s" of the block "%s". Move the file under a theme, a plugin or the content directory (a theme outside it, as in Pollora, serves its files through its Vite build), or give its URL with the "%s" filter.',
+                    'no URL for %s, which overrides the "%s" of the block "%s". Move the file under a theme, a plugin or the content directory (a theme outside it, as in Pollora or in a theme directory registered elsewhere with register_theme_directory(), has no URL WordPress can give: it serves its files through its Vite build), or give its URL with the "%s" filter.',
                     $override->file->path,
                     $override->field->value,
                     $override->block,
                     AssetUrlChain::FILTER,
-                ));
+                ), $taken);
 
                 continue;
             }
 
-            $handle = self::handle($override->block, $override->field);
-
             if ($override->field === BlockAssetField::ViewScriptModule) {
-                $this->registerModule($handle, $asset, $override, $metadata, $override->field->fileIn($metadata[$override->field->value] ?? null));
+                $this->registerModule($handle, $asset, $override, $metadata, $original);
             } else {
                 $this->registerStyle($handle, $asset);
             }
@@ -135,7 +192,7 @@ final class BlockAssetHooks
             $field = $override->field->value;
             $metadata[$field] = $override->field->replaceEntry($metadata[$field] ?? null, $handle);
 
-            if ($override->field !== BlockAssetField::ViewScriptModule) {
+            if ($override->field !== BlockAssetField::ViewScriptModule && ! $taken) {
                 self::warnAboutTakenHandle($override, $metadata[$field], $handle);
             }
         }
@@ -154,11 +211,11 @@ final class BlockAssetHooks
         $name = is_array($block) ? ($block['blockName'] ?? null) : null;
 
         if (is_string($name)) {
-            foreach ($this->scripts[$name] ?? [] as $script) {
+            foreach (self::$scripts[$name] ?? [] as $script) {
                 wp_enqueue_script($script);
             }
 
-            foreach ($this->styles[$name] ?? [] as $style) {
+            foreach (self::$styles[$name] ?? [] as $style) {
                 wp_enqueue_style($style);
             }
         }
@@ -171,18 +228,34 @@ final class BlockAssetHooks
      * as a script module: an override registered as a module would run next to it.
      *
      * @param  array<array-key, mixed>  $metadata
+     * @param  string|null  $module  the view script the `viewScriptModule` field of the block names
      */
-    private static function loadsViewAsClassicScript(array $metadata): bool
+    private static function loadsViewAsClassicScript(array $metadata, ?string $module): bool
     {
         $field = BlockAssetField::ViewScriptModule;
 
-        return $field->fileIn($metadata[$field->value] ?? null) === null
+        return $module === null
             && ($field->fileIn($metadata['viewScript'] ?? null) !== null || $field->fileIn($metadata['script'] ?? null) !== null);
     }
 
-    private static function warn(string $message): void
+    /**
+     * Whether the value of a field names the handle (`"hexablock-override/..."`, or a list that holds it).
+     */
+    private static function holds(mixed $value, string $handle): bool
     {
-        wp_trigger_error('', sprintf('HexaBlock: %s The block keeps its own file.', rtrim($message, '.').'.'), E_USER_WARNING);
+        return $value === $handle || (is_array($value) && in_array($handle, $value, true));
+    }
+
+    /**
+     * @param  bool  $taken  whether an earlier set of hooks already registered the override, which then stays
+     */
+    private static function warn(string $message, bool $taken = false): void
+    {
+        wp_trigger_error('', sprintf(
+            'HexaBlock: %s %s',
+            rtrim($message, '.').'.',
+            $taken ? 'The override an earlier set of hooks registered stays.' : 'The block keeps its own file.',
+        ), E_USER_WARNING);
     }
 
     /**
@@ -278,8 +351,8 @@ final class BlockAssetHooks
             wp_interactivity()->add_client_navigation_support_to_script_module($id);
         }
 
-        $this->scripts[$override->block] = $asset->scripts;
-        $this->styles[$override->block] = [];
+        self::$scripts[$override->block] = $asset->scripts;
+        self::$styles[$override->block] = [];
 
         foreach ($asset->styles as $index => $url) {
             $style = $id.'/'.($index + 1);
@@ -289,7 +362,7 @@ final class BlockAssetHooks
             }
 
             if (wp_register_style($style, $url, [], null)) {
-                $this->styles[$override->block][] = $style;
+                self::$styles[$override->block][] = $style;
             }
         }
     }

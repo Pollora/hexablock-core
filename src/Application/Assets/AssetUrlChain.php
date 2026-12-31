@@ -6,6 +6,7 @@ namespace Pollora\HexaBlock\Core\Application\Assets;
 
 use Pollora\HexaBlock\Core\Domain\Assets\AssetUrl;
 use Pollora\HexaBlock\Core\Domain\Contracts\AssetUrls;
+use Pollora\HexaBlock\Core\Domain\Contracts\FlushableAssetUrls;
 use Pollora\HexaBlock\Core\Domain\Contracts\Hooks;
 use Pollora\HexaBlock\Core\Domain\Exceptions\InvalidOverrideFilterResultException;
 use Pollora\HexaBlock\Core\Domain\Exceptions\UnavailableAssetBuildException;
@@ -28,6 +29,19 @@ final readonly class AssetUrlChain
         private array $sources,
         private Hooks $hooks,
     ) {}
+
+    /**
+     * Flushes every source that keeps what it read from the site (`FlushableAssetUrls`): after a switch of theme or
+     * of site, the next URL is read from the new one.
+     */
+    public function flush(): void
+    {
+        foreach ($this->sources as $source) {
+            if ($source instanceof FlushableAssetUrls) {
+                $source->flush();
+            }
+        }
+    }
 
     /**
      * @param  string  $block  the name of the block, handed to the filter
