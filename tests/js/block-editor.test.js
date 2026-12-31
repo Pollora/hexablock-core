@@ -383,7 +383,7 @@ test('renders an HTML style as a text child, never as HTML', () => {
 
 test('keeps URLs of the safe schemes only, and drops srcdoc', () => {
     const links = ['https://example.com/a', 'http://example.com', '/relative', 'page.html', '#anchor', '?q=1', 'mailto:a@b.c', 'tel:+331', 'data:image/png;base64,iVBO', '//cdn.example.com/x.css'];
-    const unsafe = ['javascript:go()', ' JavaScript:go()', 'java\tscript:go()', 'java&#10;script:go()', 'data:text/html,<script>go()</script>', 'vbscript:go()', 'data:image', 'blob:https://example.com/1'];
+    const unsafe = ['javascript:go()', ' JavaScript:go()', 'java\tscript:go()', 'java&#10;script:go()', 'data:text/html,<script>go()</script>', 'vbscript:go()', 'data:image', 'blob:https://example.com/1', 'java script:go()'];
     const html = '<section>' + links.map((url) => '<a href="' + url + '">k</a>').join('') + unsafe.map((url) => '<a class="bad" href="' + url + '">u</a>').join('')
         + '<iframe srcdoc="<script>go()</script>" src="javascript:go()"></iframe><form action="javascript:go()"><button formaction="javascript:go()">b</button></form>'
         + '<img src="javascript:go()" alt="i"><video poster="javascript:go()"></video><svg><a xlink:href="javascript:go()">s</a><use href="#ok"></use></svg>'
@@ -442,4 +442,61 @@ test('drops an SVG animation that sets a link or an event handler, and URLs of u
     assert.deepEqual(all.map((node) => node.tag), ['section', 'svg', 'a', 'rect', 'a', 'a', 'rect', 'animateTransform', 'rect', 'animate']);
     assert.deepEqual(all.find((node) => node.tag === 'animateTransform').attributes, { attributename: 'transform', type: 'rotate', from: '0', to: '90' });
     assert.deepEqual(all.find((node) => node.tag === 'animate').attributes, { attributename: 'fill', to: 'red' });
+});
+
+test('keeps data: URLs of raster images only, whatever their case, on links, frames and animated values', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    const kept = [png, 'DATA:IMAGE/PNG;base64,iVBO', 'data:image/jpeg;base64,/9j/', 'data:image/gif,GIF89a', 'data:image/webp;base64,UklG', 'data:Image/Avif;base64,AAAA', ' data:image/png,x'];
+    const dropped = ['data:image/svg+xml;base64,PHN2Zz4=', 'data:image/svg+xml,<svg onload=go()></svg>', 'DATA:IMAGE/SVG+XML,<svg/>', 'data:image/png+xml,x',
+        'data:image/pngx,x', 'data:image/x-icon,x', 'data:,x', 'data:text/html,<script>go()</script>', 'data:application/pdf,x', 'data:image/svg&#43;xml,<svg/>'];
+    const html = '<section>' + kept.map((url) => '<a class="kept" href="' + url + '">k</a>').join('')
+        + dropped.map((url) => '<a class="dropped" href="' + url + '">d</a>').join('')
+        + '<iframe class="kept" src="' + png + '"></iframe><iframe class="dropped" src="data:image/svg+xml,<svg/>"></iframe>'
+        + '<svg><rect id="r1"><animate attributeName="fill" from="' + png + '" to="data:image/svg+xml,<svg/>" values="red;' + png + '"></animate></rect>'
+        + '<rect id="r2"><animate attributeName="fill" values="red;data:image/svg+xml;base64,PHN2Zz4=" by="data:image/gif,x"></animate></rect></svg></section>';
+    const all = nodes(load().render(html, blockProps()));
+
+    assert.deepEqual(all.filter((node) => node.tag === 'a' && node.attributes.class === 'kept').map((node) => node.attributes.href), kept);
+    assert.deepEqual(all.filter((node) => node.tag === 'a' && node.attributes.class === 'dropped').map((node) => node.attributes.href), dropped.map(() => undefined));
+    assert.deepEqual(all.filter((node) => node.tag === 'iframe').map((node) => node.attributes.src), [png, undefined]);
+    assert.deepEqual(all.filter((node) => node.tag === 'animate').map((node) => node.attributes), [
+        { attributename: 'fill', from: png, values: 'red;' + png },
+        { attributename: 'fill', by: 'data:image/gif,x' },
+    ]);
+});
+
+test('keeps an SVG data: URL where the browser loads it as an image only: img src, video poster, SVG image href', () => {
+    const svg = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E';
+    const base64 = 'DATA:IMAGE/SVG+XML;base64,PHN2Zz4=';
+    const kept = '<img id="k1" src="' + svg + '" alt=""><img id="k2" src="' + base64 + '" alt=""><video id="k3" poster="' + svg + '"></video>'
+        + '<svg><image id="k4" href="' + svg + '"></image><image id="k5" xlink:href="' + base64 + '"></image></svg>';
+    const dropped = '<a id="d1" href="' + svg + '">a</a><map><area id="d2" href="' + svg + '"></map><iframe id="d3" src="' + svg + '"></iframe>'
+        + '<form id="d4" action="' + svg + '"><button id="d5" formaction="' + svg + '">b</button><input id="d6" type="image" src="' + svg + '"></form>'
+        + '<video id="d7" src="' + svg + '"><source id="d8" src="' + svg + '"></video><audio id="d9" src="' + svg + '"></audio>'
+        + '<img id="d10" src="data:text/html,x" alt=""><video id="d11" poster="data:text/html,x"></video>'
+        + '<svg><a id="d12" href="' + svg + '"><text>t</text></a><use id="d13" href="' + svg + '"></use><image id="d14" href="data:text/html,x"></image>'
+        + '<rect id="d15"><animate attributeName="fill" to="' + svg + '" values="red;' + svg + '"></animate></rect></svg>'
+        + '<math><image id="d16" href="' + svg + '"></image></math>';
+    const all = nodes(load().render('<section>' + kept + dropped + '<object data="' + svg + '"></object><embed src="' + svg + '"></section>', blockProps()));
+    const url = (id) => {
+        const attributes = all.find((node) => node.attributes.id === id).attributes;
+
+        return attributes.src || attributes.href || attributes['xlink:href'] || attributes.poster || attributes.action || attributes.formaction;
+    };
+
+    assert.deepEqual(['k1', 'k2', 'k3', 'k4', 'k5'].map(url), [svg, base64, svg, svg, base64]);
+    assert.deepEqual(['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10', 'd11', 'd12', 'd13', 'd14', 'd16'].map(url), Array(15).fill(undefined));
+    assert.deepEqual(all.find((node) => node.tag === 'animate').attributes, { attributename: 'fill' });
+    assert.deepEqual(all.filter((node) => ['object', 'embed'].includes(node.tag)), []);
+});
+
+test('gives a signed marker its options and its style, never a handler or an unsafe URL, even when its tag was forged by the view', () => {
+    const tree = load().render('<section>' + slot(
+        { class: 'forged', style: 'color:red', onclick: 'go()', ONMOUSEOVER: 'go()', href: 'javascript:go()', src: 'data:image/svg+xml,<svg/>' },
+        { template: '[["core/heading"]]', allowedBlocks: '["core/heading"]' },
+    ) + '</section>', blockProps());
+
+    assert.deepEqual(innerBlocks(tree).attributes, { class: 'forged', style: 'color:red' });
+    assert.deepEqual(innerBlocks(tree).innerBlocks, { template: [['core/heading']], allowedBlocks: ['core/heading'] });
+    assert.deepEqual(nodes(tree).map((node) => node.tag), ['section', 'div']);
 });

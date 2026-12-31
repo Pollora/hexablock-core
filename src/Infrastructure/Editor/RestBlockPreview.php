@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace Pollora\HexaBlock\Core\Infrastructure\Editor;
 
+use Pollora\HexaBlock\Core\Domain\Contracts\DebugWarnings;
 use Pollora\HexaBlock\Core\Domain\Contracts\EditorPreview;
+use Pollora\HexaBlock\Core\Domain\Editor\InnerBlocksTag;
+use Pollora\HexaBlock\Core\Infrastructure\WordPress\WordPressDebugWarnings;
+use WeakMap;
 use WP_Block_Type_Registry;
 use WP_Error;
 use WP_REST_Request;
+use WP_REST_Response;
 
 /**
  * Adapter: the preview is the request to the core block renderer REST route (`/wp/v2/block-renderer/<name>`), and the
@@ -27,6 +32,10 @@ use WP_REST_Request;
  *
  * A failed preview answers with an error instead of the HTML: the editor runtime shows its message on the block, as it
  * does for any request that fails.
+ *
+ * The editor finds the inner blocks of a preview through the comment that opens it ({@see InnerBlocksTag::mark()}). A
+ * `render_block` filter (or `render_block_<name>`) that adds anything before the block's HTML hides that comment, and
+ * the inner blocks are not shown: the preview of a block the engine renders says so, in debug mode only.
  */
 final class RestBlockPreview implements EditorPreview
 {
@@ -46,6 +55,17 @@ final class RestBlockPreview implements EditorPreview
     private array $requests = [];
 
     private bool $isListening = false;
+
+    /**
+     * The responses already warned about: each listening adapter (one per BlockEditor) sees every response.
+     *
+     * @var WeakMap<object, true>|null
+     */
+    private static ?WeakMap $warned = null;
+
+    public function __construct(
+        private readonly DebugWarnings $warnings = new WordPressDebugWarnings,
+    ) {}
 
     /**
      * Hooks the adapter on the REST server, once.
@@ -91,11 +111,59 @@ final class RestBlockPreview implements EditorPreview
     {
         $request = array_pop($this->requests);
 
-        if ($request === null || $request['failure'] === null) {
+        if ($request === null) {
             return $response;
         }
 
-        return new WP_Error(self::ERROR_CODE, $request['failure'], ['status' => 500]);
+        if ($request['failure'] !== null) {
+            return new WP_Error(self::ERROR_CODE, $request['failure'], ['status' => 500]);
+        }
+
+        if ($request['block'] !== null) {
+            $this->warnIfMarkerHidden($request['block'], $response);
+        }
+
+        return $response;
+    }
+
+    /**
+     * Warns when the preview of a block the engine renders holds the comment that opens a signed preview elsewhere than
+     * at its start: something was written before the block's HTML, after the engine rendered it, and the editor no
+     * longer finds the inner blocks. Content added after the block's HTML changes nothing. Once per response, however
+     * many editors listen.
+     */
+    private function warnIfMarkerHidden(string $block, mixed $response): void
+    {
+        $data = $response instanceof WP_REST_Response ? $response->get_data() : $response;
+        $html = is_array($data) ? ($data['rendered'] ?? null) : null;
+        $comment = '<!--'.InnerBlocksTag::TOKEN_COMMENT;
+
+        if (! is_string($html) || str_starts_with($html, $comment) || preg_match('/'.preg_quote($comment, '/').'[a-f0-9]{32}-->/', $html) !== 1) {
+            return;
+        }
+
+        $type = WP_Block_Type_Registry::get_instance()->get_registered($block);
+
+        if ($type === null || ! $type->render_callback instanceof RenderCallback) {
+            return;
+        }
+
+        self::$warned ??= new WeakMap;
+
+        if (is_object($response)) {
+            if (isset(self::$warned[$response])) {
+                return;
+            }
+
+            self::$warned[$response] = true;
+        }
+
+        $this->warnings->warn(sprintf(
+            'HexaBlock: something was added before the HTML of the block "%1$s" in its editor preview, by a render_block or '
+            .'render_block_%1$s filter: the editor no longer finds its inner blocks, which do not show. Add content after '
+            .'the block\'s HTML, or leave the editor preview (the block renderer REST route) alone.',
+            $block,
+        ));
     }
 
     /**

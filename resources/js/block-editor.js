@@ -62,6 +62,8 @@
 
     var HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 
+    var SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
     /** SVG animations, which can set another attribute of their parent, such as a link's href. */
     var ANIMATIONS = ['animate', 'animatemotion', 'animatetransform', 'discard', 'set'];
 
@@ -155,10 +157,37 @@
     var VALID_NAME = /^[A-Za-z_:][-A-Za-z0-9_:.]*$/;
 
     /**
-     * Whether the editor may keep a URL: relative, an anchor, or of the http, https, mailto or tel scheme, or a data:
-     * image. As browsers do, tabs, newlines and controls are ignored when reading the scheme ("java\tscript:").
+     * The data: URLs the editor keeps anywhere: raster images (PNG, JPEG, GIF, WebP, AVIF), whose type is followed by
+     * its parameters or its data.
      */
-    function isSafeUrl(value) {
+    var RASTER_DATA_URL = /^data:image\/(?:png|jpeg|gif|webp|avif)(?:[;,]|$)/;
+
+    /**
+     * An SVG image as a data: URL: a document, which can run scripts once a link, a frame or an object opens it. It is
+     * kept only where the browser loads it as an image, where no script of it runs (see isImageUrl()).
+     */
+    var SVG_DATA_URL = /^data:image\/svg\+xml(?:[;,]|$)/;
+
+    /**
+     * Whether an attribute of an element holds a URL the browser loads as an image only: the src of an HTML img, the
+     * poster of a video, the href of an SVG image (in the SVG namespace only: a MathML image is no SVG image).
+     */
+    function isImageUrl(tag, namespace, attribute) {
+        if (!namespace || namespace === HTML_NAMESPACE) {
+            return (tag === 'img' && attribute === 'src') || (tag === 'video' && attribute === 'poster');
+        }
+
+        return namespace === SVG_NAMESPACE && tag === 'image' && (attribute === 'href' || attribute === 'xlink:href');
+    }
+
+    /**
+     * Whether the editor may keep a URL: relative, an anchor, or of the http, https, mailto or tel scheme, or a data:
+     * URL of a raster image, or of an SVG image where `isImage` says the URL is loaded as an image. Every blank and
+     * control character is left out before the scheme is read, wherever it stands (stricter than a browser, which
+     * ignores only tabs and newlines inside the URL: "java script:" is refused too), and the scheme and the type are
+     * read in any case.
+     */
+    function isSafeUrl(value, isImage) {
         var url = String(value).replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
         var scheme = /^([a-z][a-z0-9+.-]*):/.exec(url);
 
@@ -166,7 +195,8 @@
             return true;
         }
 
-        return ['http', 'https', 'mailto', 'tel'].indexOf(scheme[1]) !== -1 || /^data:image\/[a-z0-9.+-]+[;,]/.test(url);
+        return ['http', 'https', 'mailto', 'tel'].indexOf(scheme[1]) !== -1 || RASTER_DATA_URL.test(url)
+            || (isImage === true && SVG_DATA_URL.test(url));
     }
 
     function propName(name) {
@@ -175,8 +205,10 @@
 
     /**
      * The props of an element from its attributes, as [name, value] pairs, and its inline style apart, as CSS text.
+     * `tag` and `namespace` name the element, whose attributes may load an image (isImageUrl()); without them, the
+     * attributes load no image.
      */
-    function toProps(pairs, key, isAnimation) {
+    function toProps(pairs, key, isAnimation, tag, namespace) {
         var props = {};
         var css = '';
 
@@ -195,12 +227,14 @@
             }
 
             // A document in an attribute, or a URL that runs code (javascript:...): not in the editor.
-            if (lower === 'srcdoc' || (URL_ATTRIBUTES.indexOf(lower) !== -1 && !isSafeUrl(value))) {
+            if (lower === 'srcdoc' || (URL_ATTRIBUTES.indexOf(lower) !== -1 && !isSafeUrl(value, tag !== undefined && isImageUrl(tag, namespace, lower)))) {
                 return;
             }
 
             // What an animation gives the attribute it animates: an unsafe URL there would end in a link.
-            if (isAnimation && ANIMATED_VALUES.indexOf(lower) !== -1 && !String(value).split(';').every(isSafeUrl)) {
+            if (isAnimation && ANIMATED_VALUES.indexOf(lower) !== -1 && !String(value).split(';').every(function (part) {
+                return isSafeUrl(part, false);
+            })) {
                 return;
             }
 
@@ -603,7 +637,7 @@
             return null;
         }
 
-        var converted = toProps(attributePairs(node), undefined, isAnimation);
+        var converted = toProps(attributePairs(node), undefined, isAnimation, tag, node.namespaceURI);
 
         if (carried) {
             converted = without(converted, carried);

@@ -1,0 +1,12 @@
+{
+    "name": "hexablock-core-dev",
+    "private": true,
+    "description": "Development tools of hexablock-core: the real-browser test of the editor runtime (tests/browser). The package itself ships no npm dependency.",
+    "license": "MIT",
+    "scripts": {
+        "test:browser": "playwright test --config=tests/browser/playwright.config.js"
+    },
+    "devDependencies": {
+        "@playwright/test": "1.66.1"
+    }
+}
