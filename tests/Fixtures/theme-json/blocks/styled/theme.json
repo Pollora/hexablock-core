@@ -1,0 +1,8 @@
+{
+    "version": 3,
+    "styles": {
+        "variations": {
+            "outline": { "color": { "text": "#0f0f0f" }, "nope": "x" }
+        }
+    }
+}

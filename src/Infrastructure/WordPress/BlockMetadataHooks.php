@@ -29,18 +29,23 @@ final class BlockMetadataHooks
     /** `get_block_type_variations` runs when the variations are read, long after the merge: the default priority. */
     public const int VARIATIONS_PRIORITY = 10;
 
+    /** `register_block_type_args` is only read, to tell a block registered without a block.json: the default priority. */
+    private const int REGISTRATION_PRIORITY = 10;
+
     public function __construct(public readonly MetadataOverrides $overrides) {}
 
     public function register(): void
     {
         add_filter('block_type_metadata', [$this, 'filter'], self::PRIORITY);
         add_filter('get_block_type_variations', [$this, 'variations'], self::VARIATIONS_PRIORITY, 2);
+        add_filter('register_block_type_args', [$this, 'registered'], self::REGISTRATION_PRIORITY, 2);
     }
 
     public function unregister(): void
     {
         remove_filter('block_type_metadata', [$this, 'filter'], self::PRIORITY);
         remove_filter('get_block_type_variations', [$this, 'variations'], self::VARIATIONS_PRIORITY);
+        remove_filter('register_block_type_args', [$this, 'registered'], self::REGISTRATION_PRIORITY);
     }
 
     /**
@@ -59,6 +64,23 @@ final class BlockMetadataHooks
         }
 
         return $merged->metadata;
+    }
+
+    /**
+     * The callback of `register_block_type_args`, which runs in the constructor of `WP_Block_Type`: for every
+     * registration `WP_Block_Type_Registry::register()` accepts, and for a block type built by other code. Warns, in
+     * debug mode only, when the block is registered without a `block.json` while code extended it. The arguments are
+     * returned unchanged.
+     */
+    public function registered(mixed $args, mixed $name = null): mixed
+    {
+        if (is_string($name)) {
+            foreach ($this->overrides->registered($name) as $warning) {
+                wp_trigger_error('', $warning, E_USER_WARNING);
+            }
+        }
+
+        return $args;
     }
 
     /**

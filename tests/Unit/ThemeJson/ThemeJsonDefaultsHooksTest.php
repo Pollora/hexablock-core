@@ -63,20 +63,54 @@ it('hooks into WordPress and out again', function (): void {
 
     expect(has_filter('block_type_metadata_settings', [$hooks, 'collect']))->toBe(ThemeJsonDefaultsHooks::PRIORITY)
         ->and(has_filter('register_block_type_args', [$hooks, 'confirm']))->toBe(ThemeJsonDefaultsHooks::PRIORITY)
-        ->and(has_filter('wp_theme_json_data_default', [$hooks, 'inject']))->toBe(10);
+        ->and(has_filter('wp_theme_json_data_default', [$hooks, 'inject']))->toBe(10)
+        ->and(has_action('doing_it_wrong_run', [$hooks, 'refused']))->toBe(10);
 
     $hooks->unregister();
 
     expect(has_filter('block_type_metadata_settings', [$hooks, 'collect']))->toBeFalse()
         ->and(has_filter('register_block_type_args', [$hooks, 'confirm']))->toBeFalse()
-        ->and(has_filter('wp_theme_json_data_default', [$hooks, 'inject']))->toBeFalse();
+        ->and(has_filter('wp_theme_json_data_default', [$hooks, 'inject']))->toBeFalse()
+        ->and(has_action('doing_it_wrong_run', [$hooks, 'refused']))->toBeFalse();
 });
 
 it('warns when it is turned on after init, when blocks may be registered already', function (): void {
     Functions\when('did_action')->alias(fn (string $hook): int => $hook === 'init' ? 1 : 0);
+    Functions\when('doing_action')->justReturn(false);
     Functions\expect('wp_trigger_error')->once()->with('', Mockery::on(fn (string $message): bool => str_contains($message, 'after init')), E_USER_WARNING);
 
     (new ThemeJsonDefaultsHooks)->register();
+});
+
+it('does not warn when it is turned on from a callback of init, which WordPress already counts as done', function (): void {
+    Functions\when('did_action')->alias(fn (string $hook): int => $hook === 'init' ? 1 : 0);
+    Functions\when('doing_action')->alias(fn (?string $hook = null): bool => $hook === 'init');
+    Functions\expect('wp_trigger_error')->never();
+
+    (new ThemeJsonDefaultsHooks)->register();
+});
+
+it('forgets the block.json of a registration WordPress refuses, so that a registration by name does not take it', function (): void {
+    $hooks = new ThemeJsonDefaultsHooks;
+
+    // register_block_type() of a name already registered: WordPress reads the block.json, then refuses it with
+    // _doing_it_wrong('WP_Block_Type_Registry::register', ...), and register_block_type_args never runs for it.
+    $hooks->collect(['name' => 'hexablock/swatch'], ['name' => 'hexablock/swatch', 'file' => theme_json_fixture('blocks/swatch/block.json')]);
+    $hooks->refused('WP_Block_Type_Registry::register');
+    // Later, register_block_type('hexablock/swatch', [...]): no block.json, straight to register_block_type_args.
+    $hooks->confirm([], 'hexablock/swatch');
+
+    expect($hooks->defaults->blocks())->toBe([]);
+});
+
+it('keeps the block.json noted when WordPress reports another mistake', function (): void {
+    $hooks = new ThemeJsonDefaultsHooks;
+
+    $hooks->collect(['name' => 'hexablock/swatch'], ['name' => 'hexablock/swatch', 'file' => theme_json_fixture('blocks/swatch/block.json')]);
+    $hooks->refused('register_block_script_handle');
+    $hooks->confirm([], 'hexablock/swatch');
+
+    expect($hooks->defaults->blocks())->toBe(['hexablock/swatch']);
 });
 
 it('records a block once WordPress accepts it, and returns what it receives unchanged', function (): void {

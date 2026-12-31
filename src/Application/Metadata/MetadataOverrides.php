@@ -35,6 +35,12 @@ final class MetadataOverrides
     /** @var array<string, true> the blocks merged so far: registered, so a patch made by code comes too late */
     private array $merged = [];
 
+    /** @var array<string, true> the blocks registered without a block.json: their metadata is never merged */
+    private array $withoutMetadata = [];
+
+    /** The block merged last: the one WordPress registers next, unless it was registered without a block.json. */
+    private ?string $lastMerged = null;
+
     /** @var array<string, list<array<array-key, mixed>>> per block, the variations kept for its variations file */
     private array $pendingVariations = [];
 
@@ -82,6 +88,7 @@ final class MetadataOverrides
 
         $this->extensions += $previous->extensions;
         $this->merged += $previous->merged;
+        $this->withoutMetadata += $previous->withoutMetadata;
         $this->pendingVariations += $previous->pendingVariations;
         $previous->patches = [];
         $previous->successor = $this;
@@ -106,6 +113,7 @@ final class MetadataOverrides
         $merged = $this->merger->merge($metadata, ...$patches, ...($this->patches[$name] ?? []));
 
         $this->merged[$name] = true;
+        $this->lastMerged = $name;
         $this->pendingVariations[$name] = $merged->pendingVariations;
 
         if ($merged->pendingVariations === []) {
@@ -113,6 +121,35 @@ final class MetadataOverrides
         }
 
         return new MergedMetadata($merged->metadata, [...$warnings, ...$merged->warnings], $merged->pendingVariations);
+    }
+
+    /**
+     * Notes that WordPress registers a block (`register_block_type_args`, which runs in the constructor of
+     * `WP_Block_Type`: for every registration the registry accepts, after the `block.json` of the block was read and
+     * merged when it has one, and for a block type other code builds). A block registered without a
+     * `block.json` of its name (`register_block_type()` given a name and arguments, or a `name` that replaces the one of
+     * the file) never goes through the merge: what code asked for it does not apply, and the warnings returned say so,
+     * for debug mode. A call made afterwards warns too.
+     *
+     * @return list<string>
+     */
+    public function registered(string $block): array
+    {
+        $merged = $this->lastMerged === $block;
+        $this->lastMerged = null;
+
+        if ($merged) {
+            unset($this->withoutMetadata[$block]);
+
+            return [];
+        }
+
+        $this->withoutMetadata[$block] = true;
+
+        return array_map(
+            static fn (MetadataPatch $patch): string => self::withoutMetadataWarning($patch, $block),
+            $this->patches[$block] ?? [],
+        );
     }
 
     /**
@@ -138,7 +175,9 @@ final class MetadataOverrides
             return;
         }
 
-        if (isset($this->merged[$block])) {
+        if (isset($this->withoutMetadata[$block])) {
+            $this->warnings?->warn(self::withoutMetadataWarning($patch, $block));
+        } elseif (isset($this->merged[$block])) {
             $this->warnings?->warn(sprintf(
                 '%s comes too late: the block "%s" is already registered, and its metadata was merged then. Call Blocks::extend() before the block is registered (before init).',
                 $patch->origin,
@@ -147,6 +186,15 @@ final class MetadataOverrides
         }
 
         $this->patches[$block][] = $patch;
+    }
+
+    private static function withoutMetadataWarning(MetadataPatch $patch, string $block): string
+    {
+        return sprintf(
+            '%s never applies: WordPress registered the block "%s" without reading a block.json of that name, and metadata overrides are merged when it reads one. Register the block from its block.json (register_block_type() given its directory).',
+            $patch->origin,
+            $block,
+        );
     }
 
     /**

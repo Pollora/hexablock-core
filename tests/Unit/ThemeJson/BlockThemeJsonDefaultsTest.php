@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Pollora\HexaBlock\Core\Application\ThemeJson\BlockThemeJsonDefaults;
 use Pollora\HexaBlock\Core\Domain\Contracts\Files;
 use Pollora\HexaBlock\Core\Domain\Contracts\JsonFiles;
+use Pollora\HexaBlock\Core\Domain\Contracts\ThemeJsonSchema;
 use Pollora\HexaBlock\Core\Domain\Exceptions\UnreadableJsonFileException;
 
 /**
@@ -176,4 +177,63 @@ it('leaves the presets of a block out of the defaults and warns once', function 
         ->and($defaults->pullWarnings())->toBe(['The theme.json of the block "hexablock/card" (/card/theme.json) may not define presets, which a theme could not replace; "color.palette" ignored. Use a preset of the theme with a fallback instead, such as var(--wp--preset--color--base, #fff).'])
         ->and($defaults->themeJson())->toHaveCount(1)
         ->and($defaults->pullWarnings())->toBe([]);
+});
+
+/**
+ * Stands for the schema of WordPress: leaves out the paths it is given, and records what it was asked.
+ *
+ * @param  list<string>  $leftOut
+ */
+function theme_json_schema(array $leftOut): ThemeJsonSchema
+{
+    return new class($leftOut) implements ThemeJsonSchema
+    {
+        /** @var list<array{string, int, array<string, mixed>, array<string, mixed>}> */
+        public array $asked = [];
+
+        /**
+         * @param  list<string>  $leftOut
+         */
+        public function __construct(private readonly array $leftOut) {}
+
+        public function leftOut(string $block, int $version, array $settings, array $styles): array
+        {
+            $this->asked[] = [$block, $version, $settings, $styles];
+
+            return $this->leftOut;
+        }
+    };
+}
+
+it('reports once what the schema of WordPress leaves out of a block file, and still merges the file as it is', function (): void {
+    $files = new InMemoryJsonFiles([
+        '/card/theme.json' => ['version' => 2, 'settings' => ['color' => 'red'], 'styles' => ['color' => ['text' => '#000', 'nope' => 'x']]],
+    ]);
+    $schema = theme_json_schema(['settings.color', 'styles.color.nope']);
+    $defaults = new BlockThemeJsonDefaults($files, $files, schema: $schema);
+    $defaults->add('hexablock/card', '/card/block.json');
+
+    $documents = $defaults->themeJson();
+    $defaults->themeJson();
+
+    expect($documents[0]['settings']['blocks']['hexablock/card'])->toBe(['color' => 'red'])
+        ->and($documents[0]['styles']['blocks']['hexablock/card'])->toBe(['color' => ['text' => '#000', 'nope' => 'x']])
+        ->and($schema->asked)->toBe([['hexablock/card', 2, ['color' => 'red'], ['color' => ['text' => '#000', 'nope' => 'x']]]])
+        ->and($defaults->pullWarnings())->toBe(['WordPress leaves out "settings.color", "styles.color.nope" of the theme.json of the block "hexablock/card" (/card/theme.json): its theme.json schema has no such key there, or expects another kind of value (an object where a string is given, a boolean).']);
+});
+
+it('asks the schema nothing about a file it left out, and warns about nothing the schema keeps', function (): void {
+    $files = new InMemoryJsonFiles([
+        '/broken/theme.json' => ['styles' => []],
+        '/card/theme.json' => ['version' => 3, 'styles' => ['color' => ['text' => '#000']]],
+    ]);
+    $schema = theme_json_schema([]);
+    $defaults = new BlockThemeJsonDefaults($files, $files, schema: $schema);
+    $defaults->add('hexablock/broken', '/broken/block.json');
+    $defaults->add('hexablock/card', '/card/block.json');
+
+    $defaults->themeJson();
+
+    expect(array_column($schema->asked, 0))->toBe(['hexablock/card'])
+        ->and($defaults->pullWarnings())->toHaveCount(1); // the missing version only
 });

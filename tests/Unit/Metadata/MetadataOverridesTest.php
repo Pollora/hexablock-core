@@ -177,6 +177,65 @@ it('warns when code extends a block that is already registered, and not before',
         ->and($warnings->messages[0])->toContain("Blocks::extend('hexablock/merge-card')->supports()", 'already registered');
 });
 
+it('says, when WordPress registers a block extended by code without a block.json, that the extension never applies', function (): void {
+    $overrides = metadata_overrides();
+    $overrides->extend('hexablock/raw')->defaults(['color' => 'noir'])->supports(['html' => true]);
+
+    $warnings = $overrides->registered('hexablock/raw');
+
+    expect($warnings)->toHaveCount(2)
+        ->and($warnings[0])->toContain("Blocks::extend('hexablock/raw')->defaults()", 'never applies', 'without reading a block.json')
+        ->and($warnings[1])->toContain("Blocks::extend('hexablock/raw')->supports()")
+        ->and($overrides->registered('hexablock/other'))->toBe([]);
+});
+
+it('says nothing when WordPress registers a block it read the block.json of, extensions included', function (): void {
+    $overrides = metadata_overrides();
+    $overrides->extend('hexablock/merge-card')->defaults(['color' => 'noir']);
+
+    $overrides->merge(merge_card_fixture());
+
+    expect($overrides->registered('hexablock/merge-card'))->toBe([]);
+});
+
+it('warns about the extension of a block registered under another name than the one of its block.json', function (): void {
+    $overrides = metadata_overrides();
+    $overrides->extend('acme/card')->defaults(['color' => 'noir']);
+
+    // register_block_type($directory, ['name' => 'acme/card']): WordPress merged hexablock/merge-card, registers acme/card.
+    $overrides->merge(merge_card_fixture());
+
+    expect($overrides->registered('acme/card'))->toHaveCount(1);
+});
+
+it('warns about a call made after the block was registered without a block.json, and forgets it once registered from one', function (): void {
+    $warnings = debug_warnings();
+    $overrides = metadata_overrides(warnings: $warnings);
+
+    $overrides->registered('hexablock/merge-card');
+    $overrides->extend('hexablock/merge-card')->defaults(['color' => 'noir']);
+    $overrides->merge(merge_card_fixture());
+    $overrides->registered('hexablock/merge-card');
+    $overrides->extend('hexablock/merge-card')->supports(['html' => true]);
+
+    expect($warnings->messages)->toHaveCount(2)
+        ->and($warnings->messages[0])->toContain('->defaults()', 'never applies')
+        ->and($warnings->messages[1])->toContain('->supports()', 'already registered')->not->toContain('never applies');
+});
+
+it('keeps the blocks registered without a block.json when the overrides are taken over', function (): void {
+    $warnings = debug_warnings();
+    $previous = metadata_overrides();
+    $previous->registered('hexablock/raw');
+    $next = metadata_overrides(warnings: $warnings);
+
+    $next->takeOver($previous);
+    $next->extend('hexablock/raw')->defaults(['color' => 'noir']);
+
+    expect($warnings->messages)->toHaveCount(1)
+        ->and($warnings->messages[0])->toContain('never applies');
+});
+
 it('keeps the extensions handed out before the overrides are taken over: their calls reach the new overrides', function (): void {
     $previous = metadata_overrides();
     $card = $previous->extend('hexablock/merge-card');
