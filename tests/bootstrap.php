@@ -59,13 +59,19 @@ if (! class_exists('WP_REST_Request')) {
 }
 
 if (! class_exists('WP_Block_Type_Registry')) {
-    /** Double of WordPress' block type registry: the context keys a block type uses and provides, and its render callback, by block name. */
+    /**
+     * Double of WordPress' block type registry: the context keys a block type uses and provides, and its render callback,
+     * by block name (the editor preview); and what register_block_type() received, by block name (the election).
+     */
     final class WP_Block_Type_Registry
     {
         private static ?self $instance = null;
 
         /** @var array<string, object> */
         private array $types = [];
+
+        /** @var array<string, string> name => what register_block_type() received */
+        public array $registered = [];
 
         public static function get_instance(): self
         {
@@ -99,10 +105,16 @@ if (! class_exists('WP_Block_Type_Registry')) {
             return $this->types[$name] ?? null;
         }
 
+        public function is_registered(string $name): bool
+        {
+            return isset($this->types[$name]) || isset($this->registered[$name]);
+        }
+
         /** Forgets every block type: each test registers its own. */
         public function reset(): void
         {
             $this->types = [];
+            $this->registered = [];
         }
 
         /** @return array<string, object> */
